@@ -3151,6 +3151,31 @@ static bool unix_find_packaged_dir(char *s, size_t len, const char *name)
 }
 #endif
 
+#ifdef ANDROID
+/* An intent's string extra, or false when it has none or an empty one */
+static bool frontend_android_get_extra(JNIEnv *env,
+      struct android_app *android_app, jobject intent,
+      const char *name, char *s, size_t len)
+{
+   jstring jstr = NULL;
+   const char *value;
+
+   if (!android_app->getStringExtra)
+      return false;
+   CALL_OBJ_METHOD_PARAM(env, jstr, intent, android_app->getStringExtra,
+         (*env)->NewStringUTF(env, name));
+   if (!jstr)
+      return false;
+   *s = '\0';
+   if ((value = (*env)->GetStringUTFChars(env, jstr, 0)))
+   {
+      strlcpy(s, value, len);
+      (*env)->ReleaseStringUTFChars(env, jstr, value);
+   }
+   return *s != '\0';
+}
+#endif
+
 static void frontend_unix_get_env(int *argc,
       char *argv[], void *data, void *params_data)
 {
@@ -3309,6 +3334,40 @@ static void frontend_unix_get_env(int *argc,
          if (args && *path)
             args->content_path = path;
       }
+   }
+
+   /* Netplay: NETPLAY_HOST hosts, NETPLAY_CONNECT joins an address */
+   {
+      static char netplay_connect[256];
+      static char netplay_port[8];
+      static char netplay_nick[NAME_MAX_LENGTH];
+      char host[8];
+
+      if (   args
+          && frontend_android_get_extra(env, android_app, obj,
+             "NETPLAY_HOST", host, sizeof(host))
+          && !string_is_equal(host, "false"))
+         args->flags |= RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST;
+      if (   args
+          && frontend_android_get_extra(env, android_app, obj,
+             "NETPLAY_CONNECT", netplay_connect, sizeof(netplay_connect)))
+         args->netplay_connect = netplay_connect;
+      if (   args
+          && frontend_android_get_extra(env, android_app, obj,
+             "NETPLAY_PORT", netplay_port, sizeof(netplay_port)))
+         args->netplay_port = netplay_port;
+      if (   args
+          && frontend_android_get_extra(env, android_app, obj,
+             "NETPLAY_NICK", netplay_nick, sizeof(netplay_nick)))
+         args->netplay_nick = netplay_nick;
+      if (args && ((args->flags & RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST)
+               || args->netplay_connect))
+         __android_log_print(ANDROID_LOG_INFO,
+            "RetroArch", "[ENV] Netplay: %s%s.\n",
+            (args->flags & RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST)
+            ? "host" : "join ",
+            (args->flags & RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST)
+            ? "" : args->netplay_connect);
    }
 
    /* Internal Storage */

@@ -145,7 +145,8 @@ enum rarch_main_wrap_flags
 {
    RARCH_MAIN_WRAP_FLAG_VERBOSE    = (1 << 0),
    RARCH_MAIN_WRAP_FLAG_NO_CONTENT = (1 << 1),
-   RARCH_MAIN_WRAP_FLAG_TOUCHED    = (1 << 2)
+   RARCH_MAIN_WRAP_FLAG_TOUCHED    = (1 << 2),
+   RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST = (1 << 3)
 };
 
 enum content_state_flags
@@ -246,6 +247,11 @@ struct rarch_main_wrap
    const char *state_path;
    const char *config_path;
    const char *libretro_path;
+   /* Netplay to start with the content, as -C, --port and --nick
+    * give it: launchers that pass no command line */
+   const char *netplay_connect;
+   const char *netplay_port;
+   const char *netplay_nick;
    int argc;
    uint8_t flags;
 };

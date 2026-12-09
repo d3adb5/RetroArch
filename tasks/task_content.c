@@ -2029,6 +2029,26 @@ static void content_load_init_wrap(
    }
 #endif
 
+#ifdef HAVE_NETWORKING
+   if (args->flags & RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST)
+      argv[(*argc)++] = strldup("-H", sizeof("-H"));
+   else if (args->netplay_connect)
+   {
+      argv[(*argc)++] = strldup("-C", sizeof("-C"));
+      argv[(*argc)++] = strdup(args->netplay_connect);
+   }
+   if (args->netplay_port)
+   {
+      argv[(*argc)++] = strldup("--port", sizeof("--port"));
+      argv[(*argc)++] = strdup(args->netplay_port);
+   }
+#endif
+   if (args->netplay_nick)
+   {
+      argv[(*argc)++] = strldup("--nick", sizeof("--nick"));
+      argv[(*argc)++] = strdup(args->netplay_nick);
+   }
+
    if (args->flags & RARCH_MAIN_WRAP_FLAG_VERBOSE)
       argv[(*argc)++] = strldup("-v", sizeof("-v"));
 }
@@ -2592,6 +2612,9 @@ static void content_load_job_fall_back(struct content_load_job *job)
    wrap_args->state_path    = NULL;
    wrap_args->config_path   = NULL;
    wrap_args->libretro_path = NULL;
+   wrap_args->netplay_connect = NULL;
+   wrap_args->netplay_port  = NULL;
+   wrap_args->netplay_nick  = NULL;
    wrap_args->flags         = 0;
    wrap_args->argc          = 0;
 
@@ -3738,6 +3761,9 @@ static bool content_load(content_ctx_info_t *info,
    wrap_args->state_path     = NULL;
    wrap_args->config_path    = NULL;
    wrap_args->libretro_path  = NULL;
+   wrap_args->netplay_connect = NULL;
+   wrap_args->netplay_port   = NULL;
+   wrap_args->netplay_nick   = NULL;
    wrap_args->flags          = 0;
    wrap_args->argc           = 0;
 
@@ -3822,6 +3848,10 @@ void menu_content_environment_get(int *argc, char *argv[],
    }
 
    wrap_args->flags           |= RARCH_MAIN_WRAP_FLAG_TOUCHED;
+   wrap_args->flags           &= ~RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST;
+   wrap_args->netplay_connect  = NULL;
+   wrap_args->netplay_port     = NULL;
+   wrap_args->netplay_nick     = NULL;
    wrap_args->config_path      = NULL;
    wrap_args->sram_path        = NULL;
    wrap_args->state_path       = NULL;
