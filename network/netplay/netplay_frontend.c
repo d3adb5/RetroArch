@@ -1060,21 +1060,15 @@ static bool netplay_handshake_init_send(netplay_t *netplay,
    return true;
 }
 
-#ifdef HAVE_MENU
-static void handshake_password(void *userdata, const char *line)
+/* Answers the host's salt with a password */
+static void netplay_send_password(struct netplay_connection *connection,
+      const char *line)
 {
    size_t _len;
    struct password_buf_s password_buf;
    char password[8+NETPLAY_PASS_LEN]; /* 8 for salt, 128 for password */
    char hash[NETPLAY_PASS_HASH_LEN+1]; /* + NULL terminator */
-   struct netplay_connection *connection;
-   net_driver_state_t *net_st            = &networking_driver_st;
-   netplay_t *netplay                    = net_st->data;
 
-   if (!netplay)
-      return;
-
-   connection = &netplay->connections[0];
    _len       = snprintf(password, sizeof(password),
          "%08lX", (unsigned long)connection->salt);
    if (line && *line)
@@ -1090,6 +1084,18 @@ static void handshake_password(void *userdata, const char *line)
    /* We have no way to handle an error here, so we'll let the next function error out */
    if (netplay_send(&connection->send_packet_buffer, connection->fd, &password_buf, sizeof(password_buf)))
       netplay_send_flush(&connection->send_packet_buffer, connection->fd, false);
+}
+
+#ifdef HAVE_MENU
+static void handshake_password(void *userdata, const char *line)
+{
+   net_driver_state_t *net_st = &networking_driver_st;
+   netplay_t *netplay         = net_st->data;
+
+   if (!netplay)
+      return;
+
+   netplay_send_password(&netplay->connections[0], line);
 
    menu_input_dialog_end();
    retroarch_menu_running_finished(false);
@@ -1368,23 +1374,34 @@ bool netplay_handshake_init(netplay_t *netplay,
 
    if (!(netplay->flags & NETPLAY_FLAG_IS_SERVER))
    {
-      /* If a password is demanded, ask for it */
+      const char *password = NULL;
+
+      /* If a password is demanded, the one set for hosting answers;
+       * without one, ask for it */
       if ((connection->salt = ntohl(header[3])))
       {
+         password = config_get_ptr()->paths.netplay_password;
+         if (!*password)
+         {
 #ifdef HAVE_MENU
-         menu_input_ctx_line_t line = {0};
-         retroarch_menu_running();
-         line.label         = msg_hash_to_str(MSG_NETPLAY_ENTER_PASSWORD);
-         line.label_setting = "no_setting";
-         line.text_type     = MENU_INPUT_DIALOG_KB_TYPE_PASSWORD;
-         line.cb            = handshake_password;
-         if (!menu_input_dialog_start(&line))
-            return false;
+            menu_input_ctx_line_t line = {0};
+            retroarch_menu_running();
+            line.label         = msg_hash_to_str(MSG_NETPLAY_ENTER_PASSWORD);
+            line.label_setting = "no_setting";
+            line.text_type     = MENU_INPUT_DIALOG_KB_TYPE_PASSWORD;
+            line.cb            = handshake_password;
+            if (!menu_input_dialog_start(&line))
+               return false;
 #endif
+            password = NULL;
+         }
       }
 
       if (!netplay_handshake_nick(netplay, connection))
          return false;
+      /* After the nick, which the host reads first */
+      if (password)
+         netplay_send_password(connection, password);
    }
 
    /* Move on to the next mode */
