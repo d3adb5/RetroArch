@@ -69,7 +69,8 @@ android {
       dimension "variant"
     }
     aarch64 {
-      applicationIdSuffix '.aarch64'
+      // -PidSuffix=.x installs a build beside the official one
+      applicationIdSuffix '.aarch64' + (project.findProperty('idSuffix') ?: '')
       resValue "string", "app_name", "RetroArch (AArch64)"
       buildConfigField "boolean", "PLAY_STORE_BUILD", "false"
 
