@@ -536,6 +536,14 @@ failure:
 #endif
 
 #ifdef HAVE_DYNAMIC
+/* The load pushed next replaces the core: a dummy core's load in flight
+ * would refuse it */
+static void task_netplay_unload_core(void)
+{
+   bool load_dummy_core = false;
+   command_event(CMD_EVENT_UNLOAD_CORE, &load_dummy_core);
+}
+
 /* A join whose core the check refused is said, as for subsystem
  * content, not parked: nothing of it is left to connect a later load */
 static bool task_netplay_join_refused(const char *core)
@@ -598,7 +606,7 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
             content_ctx_info_t content_info = {0};
 
             if (data->current.core_loaded)
-               command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+               task_netplay_unload_core();
 
             RARCH_LOG("[Lobby] Loading core \"%s\" with content file \"%s\".\n",
                data->core, content_path);
@@ -648,7 +656,7 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
 
 #ifdef HAVE_DYNAMIC
             if (data->current.core_loaded)
-               command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+               task_netplay_unload_core();
 
             RARCH_LOG("[Lobby] Loading core \"%s\" with subsystem \"%s\".\n",
                data->core, subsystem);
@@ -712,7 +720,7 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
             content_ctx_info_t content_info = {0};
 
             if (data->current.core_loaded)
-               command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+               task_netplay_unload_core();
 
             RARCH_LOG("[Lobby] Loading contentless core \"%s\".\n", data->core);
 
