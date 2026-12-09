@@ -49,7 +49,7 @@ android {
       }
     }
     versionCode = (System.currentTimeMillis() / 1000).toInteger()
-    versionName "${getManifestAttribute("versionName")}_GIT"
+    versionName project.findProperty('retroidVersionName') ?: "${getManifestAttribute("versionName")}_GIT"
     buildConfigField "boolean", "META_QUEST_BUILD", "false"
   }
 
