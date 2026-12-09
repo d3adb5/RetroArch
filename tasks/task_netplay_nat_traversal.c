@@ -272,6 +272,12 @@ static void task_netplay_nat_traversal_handler(retro_task_t *task)
 
                goto finished;
             }
+            else if (data->request.lease_refused)
+            {
+               data->request.lease_refused = false;
+               data->request.permanent     = true;
+               data->status                = NAT_TRAVERSAL_STATUS_OPEN;
+            }
             else if (data->forward_type == NATT_FORWARD_TYPE_ANY)
             {
                data->forward_type = NATT_FORWARD_TYPE_NONE;
@@ -279,6 +285,45 @@ static void task_netplay_nat_traversal_handler(retro_task_t *task)
             }
             else
                data->status       = NAT_TRAVERSAL_STATUS_SELECT_DEVICE;
+         }
+         break;
+
+      case NAT_TRAVERSAL_STATUS_RENEW:
+         {
+            /* The request holds the external address once opened */
+            if (     find_local_address(&device, &data->request)
+                  && natt_open_port(&device, &data->request,
+                     NATT_FORWARD_TYPE_NONE))
+            {
+               data->status = NAT_TRAVERSAL_STATUS_RENEWING;
+               break;
+            }
+
+            memcpy(&data->request.addr.sin_addr,
+               &device.ext_addr.sin_addr,
+               sizeof(data->request.addr.sin_addr));
+            data->status = NAT_TRAVERSAL_STATUS_OPENED;
+
+            goto finished;
+         }
+         break;
+
+      case NAT_TRAVERSAL_STATUS_RENEWING:
+         {
+            if (data->request.lease_refused)
+            {
+               data->request.lease_refused = false;
+               data->request.permanent     = true;
+               data->status                = NAT_TRAVERSAL_STATUS_RENEW;
+               break;
+            }
+            /* A failed renewal is tried again at the next one */
+            memcpy(&data->request.addr.sin_addr,
+               &device.ext_addr.sin_addr,
+               sizeof(data->request.addr.sin_addr));
+            data->status = NAT_TRAVERSAL_STATUS_OPENED;
+
+            goto finished;
          }
          break;
 
@@ -334,7 +379,8 @@ finished:
 enum nat_pending_kind
 {
    NAT_PENDING_OPEN = 0,
-   NAT_PENDING_CLOSE
+   NAT_PENDING_CLOSE,
+   NAT_PENDING_RENEW
 };
 
 struct nat_pending_request
@@ -432,6 +478,8 @@ static void nat_pending_flush(void)
 
       if (req.kind == NAT_PENDING_OPEN)
          started = task_push_netplay_nat_traversal(req.data, req.port);
+      else if (req.kind == NAT_PENDING_RENEW)
+         started = task_push_netplay_nat_renew(req.data);
       else
          started = task_push_netplay_nat_close(req.data);
 
@@ -459,6 +507,9 @@ bool task_push_netplay_nat_traversal(void *data, uint16_t port)
    natt_data->request.addr.sin_port     = htons(port);
    natt_data->request.proto             = SOCKET_PROTOCOL_TCP;
    natt_data->request.device            = NULL;
+   natt_data->request.internal_port     = port;
+   natt_data->request.permanent         = false;
+   natt_data->request.lease_refused     = false;
    natt_data->status                    = NAT_TRAVERSAL_STATUS_DISCOVERY;
 
    task->handler                        = task_netplay_nat_traversal_handler;
@@ -507,7 +558,37 @@ bool task_push_netplay_nat_close(void *data)
 
    return true;
 }
+
+bool task_push_netplay_nat_renew(void *data)
+{
+   retro_task_t *task                   = NULL;
+   struct nat_traversal_data *natt_data = (struct nat_traversal_data*)data;
+
+   if (nat_task_queued(NULL))
+      return nat_pending_push(data, 0, NAT_PENDING_RENEW);
+
+   if (natt_data->status != NAT_TRAVERSAL_STATUS_OPENED)
+      return false;
+   if (natt_data->request.permanent || !natt_data->request.device)
+      return false;
+
+   task = task_init();
+   if (!task)
+      return false;
+
+   natt_data->status = NAT_TRAVERSAL_STATUS_RENEW;
+
+   task->handler     = task_netplay_nat_traversal_handler;
+   /* Like a close, a renewal has nothing to report */
+   task->callback    = task_netplay_nat_close_callback;
+   task->task_data   = data;
+
+   task_queue_push(task);
+
+   return true;
+}
 #else
 bool task_push_netplay_nat_traversal(void *data, uint16_t port) { return false; }
 bool task_push_netplay_nat_close(void *data) { return false; }
+bool task_push_netplay_nat_renew(void *data) { return false; }
 #endif

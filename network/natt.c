@@ -410,6 +410,22 @@ static bool natt_parse_open_port_node(rxml_node_t *node,
    return false;
 }
 
+/* A UPnP error reply's errorCode, or 0 */
+static unsigned natt_parse_error_code(rxml_node_t *node)
+{
+   rxml_node_t *child;
+
+   if (string_is_equal_case_insensitive(node->name, "errorCode"))
+      return node->data ? (unsigned)strtoul(node->data, NULL, 10) : 0;
+   for (child = node->children; child; child = child->next)
+   {
+      unsigned code = natt_parse_error_code(child);
+      if (code)
+         return code;
+   }
+   return 0;
+}
+
 static void natt_open_port_cb(retro_task_t *task, void *task_data,
    void *user_data, const char *err)
 {
@@ -425,7 +441,7 @@ static void natt_open_port_cb(retro_task_t *task, void *task_data,
       goto done;
    if (!data || !data->data || !data->len)
       goto done;
-   if (data->status != 200)
+   if (data->status != 200 && data->status != 500)
       goto done;
 
    xml                          = (char*)malloc(data->len + 1);
@@ -442,7 +458,13 @@ static void natt_open_port_cb(retro_task_t *task, void *task_data,
    {
       rxml_node_t *root = rxml_root_node(document);
       if (root)
-         natt_parse_open_port_node(root, request);
+      {
+         if (data->status == 200)
+            natt_parse_open_port_node(root, request);
+         /* OnlyPermanentLeasesSupported */
+         else if (!request->permanent && natt_parse_error_code(root) == 725)
+            request->lease_refused = true;
+      }
 
       rxml_free_document(document);
    }
@@ -557,13 +579,13 @@ bool natt_open_port(struct natt_device *device,
                "<NewInternalClient>%s</NewInternalClient>"
                "<NewEnabled>1</NewEnabled>"
                "<NewPortMappingDescription>retroarch</NewPortMappingDescription>"
-               "<NewLeaseDuration>0</NewLeaseDuration>"
+               "<NewLeaseDuration>%u</NewLeaseDuration>"
             "</u:%s>"
          "</s:Body>"
       "</s:Envelope>";
    char buf[1280];
    const char *action, *protocol;
-   char host[256], port[6];
+   char host[256], port[6], internal_port[6];
 
    if (!device || !request)
       return false;
@@ -580,9 +602,15 @@ bool natt_open_port(struct natt_device *device,
       "AddAnyPortMapping" : "AddPortMapping";
    protocol = (request->proto == SOCKET_PROTOCOL_UDP) ?
       "UDP" : "TCP";
+   if (request->internal_port)
+      snprintf(internal_port, sizeof(internal_port), "%u",
+            (unsigned)request->internal_port);
+   else
+      strlcpy(internal_port, port, sizeof(internal_port));
    snprintf(buf, sizeof(buf), tmpl,
       action, device->service_type,
-      port, protocol, port, host,
+      port, protocol, internal_port, host,
+      request->permanent ? 0u : (unsigned)NATT_LEASE_DURATION,
       action);
 
    if (retro_atomic_load_acquire_int(&device->busy))

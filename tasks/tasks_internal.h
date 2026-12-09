@@ -184,6 +184,7 @@ bool task_push_netplay_content_reload(const char *hostname);
 
 bool task_push_netplay_nat_traversal(void *data, uint16_t port);
 bool task_push_netplay_nat_close(void *data);
+bool task_push_netplay_nat_renew(void *data);
 
 /* Core updater tasks */
 

@@ -42,6 +42,8 @@
 #define NETPLAY_ANNOUNCE_AFTER 5000000
 #define NETPLAY_PING_AFTER     3000000
 #define NETPLAY_ANNOUNCE_TIME  20000000
+/* Half the UPnP lease, so a renewal that fails once can still be redone */
+#define NETPLAY_NATT_RENEW_TIME ((retro_time_t)NATT_LEASE_DURATION * 500000)
 #define NETPLAY_PING_TIME      3000000
 
 #define MAX_SERVER_STALL_TIME_USEC (5*1000*1000)
@@ -576,6 +578,7 @@ struct netplay
    retro_time_t lockstep_stall_time;
 
    retro_time_t next_announce;
+   retro_time_t next_natt_renew;
    retro_time_t next_ping;
 
    struct retro_callbacks cbs;

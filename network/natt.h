@@ -41,8 +41,14 @@ enum nat_traversal_status
    NAT_TRAVERSAL_STATUS_OPENED,
    NAT_TRAVERSAL_STATUS_CLOSE,
    NAT_TRAVERSAL_STATUS_CLOSING,
-   NAT_TRAVERSAL_STATUS_CLOSED
+   NAT_TRAVERSAL_STATUS_CLOSED,
+   NAT_TRAVERSAL_STATUS_RENEW,
+   NAT_TRAVERSAL_STATUS_RENEWING
 };
+
+/* Seconds a mapping lasts unless renewed, so that one left behind by a
+ * RetroArch that was killed expires */
+#define NATT_LEASE_DURATION 600
 
 struct natt_discovery
 {
@@ -69,6 +75,12 @@ struct natt_request
    struct sockaddr_in addr;
    struct natt_device *device;
    enum socket_protocol proto;
+   /* The local port, when the device picked another external one */
+   uint16_t internal_port;
+   /* The device takes only mappings without a lease duration */
+   bool permanent;
+   /* Set by a reply refusing a lease duration (725) */
+   bool lease_refused;
    bool success;
 };
 

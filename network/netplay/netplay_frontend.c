@@ -7632,7 +7632,9 @@ static void netplay_announce_nat_traversal(netplay_t *netplay,
    {
       struct sockaddr_in *addr = &net_st->nat_traversal_request.request.addr;
 
-      netplay->ext_tcp_port = ext_port;
+      netplay->ext_tcp_port    = ext_port;
+      netplay->next_natt_renew = netplay->next_announce
+            + NETPLAY_NATT_RENEW_TIME;
 
       if (!ipv4_is_cgnat_address(addr) && !ipv4_is_lan_address(addr))
       {
@@ -8338,6 +8340,7 @@ static netplay_t *netplay_new(const char *server, const char *mitm,
       netplay->flags |= NETPLAY_FLAG_LOCKSTEP;
    netplay->listen_fd        = -1;
    netplay->next_announce    = -1;
+   netplay->next_natt_renew  = -1;
    netplay->next_ping        = -1;
    netplay->simple_rand_next = 1;
 
@@ -10472,6 +10475,15 @@ static bool netplay_pre_frame(netplay_t *netplay)
       {
          if (cpu_features_get_time_usec() >= netplay->next_announce)
             netplay_announce(netplay);
+      }
+
+      if (     netplay->next_natt_renew != -1
+            && runloop_state_get_ptr()->iter_time
+               >= netplay->next_natt_renew)
+      {
+         task_push_netplay_nat_renew(
+               &networking_driver_st.nat_traversal_request);
+         netplay->next_natt_renew += NETPLAY_NATT_RENEW_TIME;
       }
    }
    else
