@@ -2036,6 +2036,12 @@ static void content_load_init_wrap(
    {
       argv[(*argc)++] = strldup("-C", sizeof("-C"));
       argv[(*argc)++] = strdup(args->netplay_connect);
+      if (args->netplay_mitm_session)
+      {
+         argv[(*argc)++] = strldup("--mitm-session",
+               sizeof("--mitm-session"));
+         argv[(*argc)++] = strdup(args->netplay_mitm_session);
+      }
    }
    if (args->netplay_port)
    {
@@ -2613,6 +2619,7 @@ static void content_load_job_fall_back(struct content_load_job *job)
    wrap_args->config_path   = NULL;
    wrap_args->libretro_path = NULL;
    wrap_args->netplay_connect = NULL;
+   wrap_args->netplay_mitm_session = NULL;
    wrap_args->netplay_port  = NULL;
    wrap_args->netplay_nick  = NULL;
    wrap_args->flags         = 0;
@@ -3762,6 +3769,7 @@ static bool content_load(content_ctx_info_t *info,
    wrap_args->config_path    = NULL;
    wrap_args->libretro_path  = NULL;
    wrap_args->netplay_connect = NULL;
+   wrap_args->netplay_mitm_session = NULL;
    wrap_args->netplay_port   = NULL;
    wrap_args->netplay_nick   = NULL;
    wrap_args->flags          = 0;
@@ -3850,6 +3858,7 @@ void menu_content_environment_get(int *argc, char *argv[],
    wrap_args->flags           |= RARCH_MAIN_WRAP_FLAG_TOUCHED;
    wrap_args->flags           &= ~RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST;
    wrap_args->netplay_connect  = NULL;
+   wrap_args->netplay_mitm_session = NULL;
    wrap_args->netplay_port     = NULL;
    wrap_args->netplay_nick     = NULL;
    wrap_args->config_path      = NULL;

@@ -247,9 +247,10 @@ struct rarch_main_wrap
    const char *state_path;
    const char *config_path;
    const char *libretro_path;
-   /* Netplay to start with the content, as -C, --port and --nick
-    * give it: launchers that pass no command line */
+   /* Netplay to start with the content, as -C, --mitm-session, --port
+    * and --nick give it: launchers that pass no command line */
    const char *netplay_connect;
+   const char *netplay_mitm_session;
    const char *netplay_port;
    const char *netplay_nick;
    int argc;

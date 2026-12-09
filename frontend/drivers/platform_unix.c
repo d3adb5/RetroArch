@@ -3336,9 +3336,11 @@ static void frontend_unix_get_env(int *argc,
       }
    }
 
-   /* Netplay: NETPLAY_HOST hosts, NETPLAY_CONNECT joins an address */
+   /* Netplay: NETPLAY_HOST hosts, NETPLAY_CONNECT joins an address
+    * (a relay's, with NETPLAY_MITM_SESSION) */
    {
       static char netplay_connect[256];
+      static char netplay_mitm_session[64];
       static char netplay_port[8];
       static char netplay_nick[NAME_MAX_LENGTH];
       char host[8];
@@ -3352,6 +3354,11 @@ static void frontend_unix_get_env(int *argc,
           && frontend_android_get_extra(env, android_app, obj,
              "NETPLAY_CONNECT", netplay_connect, sizeof(netplay_connect)))
          args->netplay_connect = netplay_connect;
+      if (   args
+          && frontend_android_get_extra(env, android_app, obj,
+             "NETPLAY_MITM_SESSION", netplay_mitm_session,
+             sizeof(netplay_mitm_session)))
+         args->netplay_mitm_session = netplay_mitm_session;
       if (   args
           && frontend_android_get_extra(env, android_app, obj,
              "NETPLAY_PORT", netplay_port, sizeof(netplay_port)))
