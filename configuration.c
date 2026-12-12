@@ -12786,6 +12786,28 @@ bool input_remapping_save_file(const char *path)
 }
 #endif
 
+bool config_save_bundle_version(void)
+{
+   settings_t *settings = config_get_ptr();
+   const char *path     = path_get(RARCH_PATH_CONFIG);
+   config_file_t *conf  = NULL;
+   bool saved           = false;
+
+   if (     path_is_empty(RARCH_PATH_CONFIG)
+         || !(conf = config_file_new_from_path_to_string(path)))
+      return false;
+
+   config_set_uint(conf, "bundle_assets_extract_last_version",
+         settings->uints.bundle_assets_extract_last_version);
+   saved = config_file_write(conf, path, true);
+#if defined(HAVE_CONFIGFILE) && defined(HAVE_MENU)
+   if (saved)
+      config_baseline_global_changed(conf);
+#endif
+   config_file_free(conf);
+   return saved;
+}
+
 #if !defined(HAVE_DYNAMIC)
 /* Salamander config file contains a single
  * entry (libretro_path), which is linked to

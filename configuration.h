@@ -1871,6 +1871,10 @@ void android_apply_device_defaults(settings_t *settings);
 
 void config_load(void);
 
+/* Writes only the extracted bundle's version to the main config, which
+ * is not saved whole while overrides are active. */
+bool config_save_bundle_version(void);
+
 #if !defined(HAVE_DYNAMIC)
 /* Salamander config file contains a single
  * entry (libretro_path), which is linked to

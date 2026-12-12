@@ -3806,7 +3806,12 @@ static void bundle_decompressed(retro_task_t *task,
 
    configuration_set_bool(settings, settings->bools.bundle_finished, true);
 
-   command_event(CMD_EVENT_MENU_SAVE_CURRENT_CONFIG, NULL);
+   /* Refused with overrides active: the version would stay unsaved and
+    * the bundle be extracted again at every start */
+   if (runloop_get_flags() & RUNLOOP_FLAG_OVERRIDES_ACTIVE)
+      config_save_bundle_version();
+   else
+      command_event(CMD_EVENT_MENU_SAVE_CURRENT_CONFIG, NULL);
 }
 
 #if defined(HAVE_ONLINE_UPDATER) && defined(HAVE_NETWORKING) && defined(HAVE_COMPRESSION) && defined(HAVE_CONFIGFILE)

@@ -3985,6 +3985,39 @@ static void lane_suspend_overrides_quiet(void)
       fprintf(stderr, "[pass] suspend-overrides-quiet lane\n");
 }
 
+/* Bundled assets extracted while an override is in force: their version
+ * alone reaches the main config, so they are not extracted again at the
+ * next start, and nothing the override set goes with it. */
+static void lane_bundle_version_kept(void)
+{
+   settings_t *settings        = config_get_ptr();
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned last               = settings->uints.bundle_assets_extract_last_version;
+   bool pause_libretro         = settings->bools.menu_pause_libretro;
+   uint32_t had_overrides      = runloop_st->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE;
+   unsigned had                = failures;
+   unsigned version            = 0;
+   bool pause_saved            = false;
+   config_file_t *conf;
+
+   runloop_st->flags |= RUNLOOP_FLAG_OVERRIDES_ACTIVE;
+   configuration_set_uint(settings, settings->uints.bundle_assets_extract_last_version, 4242);
+   configuration_set_bool(settings, settings->bools.menu_pause_libretro, !pause_libretro);
+   CHECK(config_save_bundle_version(), "the bundle version was not written");
+   conf = config_file_new_from_path_to_string(path_get(RARCH_PATH_CONFIG));
+   CHECK(conf && config_get_uint(conf, "bundle_assets_extract_last_version", &version)
+         && version == 4242, "the main config lacks the bundle version");
+   CHECK(conf && config_get_bool(conf, "menu_pause_libretro", &pause_saved)
+         && pause_saved == pause_libretro, "an unsaved setting reached the main config");
+   if (conf)
+      config_file_free(conf);
+   configuration_set_uint(settings, settings->uints.bundle_assets_extract_last_version, last);
+   configuration_set_bool(settings, settings->bools.menu_pause_libretro, pause_libretro);
+   runloop_st->flags = (runloop_st->flags & ~RUNLOOP_FLAG_OVERRIDES_ACTIVE) | had_overrides;
+   if (failures == had)
+      fprintf(stderr, "[pass] bundle-version-kept lane\n");
+}
+
 /* A library that opens but is not a core - it lacks retro_init - is
  * found out only once the load has committed and the old session is
  * gone.  The load falls back to the dummy core: drivers come back, the
@@ -4800,6 +4833,7 @@ int main(int argc, char *argv[])
 #endif
    lane_not_a_core();
    lane_suspend_overrides_quiet();
+   lane_bundle_version_kept();
    lane_hw_request();
    lane_queue_survives();
    lane_close_content();
