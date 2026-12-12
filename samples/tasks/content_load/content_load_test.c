@@ -3962,6 +3962,29 @@ static bool queued_message(const char *want)
    return found;
 }
 
+/* The platform taking the app away (Android pause) saves the config
+ * on its own: with overrides active that save is refused, and its
+ * error must not show each time another app comes in front. */
+static void lane_suspend_overrides_quiet(void)
+{
+   settings_t *settings        = config_get_ptr();
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   bool save_on_exit           = settings->bools.config_save_on_exit;
+   uint32_t had_overrides      = runloop_st->flags & RUNLOOP_FLAG_OVERRIDES_ACTIVE;
+   unsigned had                = failures;
+
+   configuration_set_bool(settings, settings->bools.config_save_on_exit, true);
+   runloop_st->flags |= RUNLOOP_FLAG_OVERRIDES_ACTIVE;
+   queued_message("");
+   retroarch_save_for_suspend();
+   CHECK(!queued_message(msg_hash_to_str(MSG_OVERRIDES_ACTIVE_NOT_SAVING)),
+         "suspend with overrides active said the config was not saved");
+   configuration_set_bool(settings, settings->bools.config_save_on_exit, save_on_exit);
+   runloop_st->flags = (runloop_st->flags & ~RUNLOOP_FLAG_OVERRIDES_ACTIVE) | had_overrides;
+   if (failures == had)
+      fprintf(stderr, "[pass] suspend-overrides-quiet lane\n");
+}
+
 /* A library that opens but is not a core - it lacks retro_init - is
  * found out only once the load has committed and the old session is
  * gone.  The load falls back to the dummy core: drivers come back, the
@@ -4776,6 +4799,7 @@ int main(int argc, char *argv[])
    lane_secondary_keeps_callbacks();
 #endif
    lane_not_a_core();
+   lane_suspend_overrides_quiet();
    lane_hw_request();
    lane_queue_survives();
    lane_close_content();

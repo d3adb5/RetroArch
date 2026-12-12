@@ -7233,7 +7233,10 @@ void retroarch_save_for_suspend(void)
     * with options is loaded. */
    runloop_core_options_save();
 
-   if (settings->bools.config_save_on_exit)
+   /* With overrides active the save is refused, and its error would
+    * show each time another app comes in front. */
+   if (     settings->bools.config_save_on_exit
+         && !(runloop_get_flags() & RUNLOOP_FLAG_OVERRIDES_ACTIVE))
    {
       const char *configured_driver = video_driver_get_configured_ident();
       char live_driver[32];
