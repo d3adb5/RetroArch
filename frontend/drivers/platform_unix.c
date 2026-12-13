@@ -66,6 +66,11 @@
 #include <vfs/vfs_implementation_saf.h>
 #include "../../menu/menu_cbs.h"
 #endif
+#include "../../runloop.h"
+#include "../../gfx/video_driver.h"
+#ifdef HAVE_NETWORKING
+#include "../../network/netplay/netplay.h"
+#endif
 #endif
 
 #if defined(DINGUX)
@@ -165,6 +170,14 @@ static struct android_app *g_android_early = NULL;
 unsigned storage_permissions             = 0;
 struct android_app *g_android            = NULL;
 static uint8_t g_platform_android_flags  = 0;
+
+/* Retroid Tools' session record: the hotkeys as last described, the
+ * binds' count + 1 they were described at, what was last sent */
+static char android_session_hotkeys[1024];
+static unsigned android_session_gen;
+static char android_session_sent[PATH_MAX_LENGTH * 2 + 1280];
+static char android_session_next[PATH_MAX_LENGTH * 2 + 1280];
+static int64_t android_session_polled;
 
 #ifdef HAVE_SAF
 static struct retro_vfs_authorized_location *android_vfs_authorized_locations = NULL;
@@ -4290,6 +4303,10 @@ static void frontend_unix_init(void *data)
          "moveToDisplay", "(II)V");
    GET_METHOD_ID(env, android_app->setBlankDisplays, class,
          "setBlankDisplays", "([I)V");
+   GET_METHOD_ID(env, android_app->announceSession, class,
+         "announceSession", "(Ljava/lang/String;Ljava/lang/String;"
+         "Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z"
+         "Ljava/lang/String;D)V");
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    GET_METHOD_ID(env, android_app->addSafeStartShortcut, class,
          "addSafeStartShortcut", "()V");
@@ -5294,6 +5311,90 @@ end:
 #endif
 
 #ifdef ANDROID
+/* Tells Retroid Tools what runs and which buttons work its hotkeys
+ * (SESSIONS.md there), on change and at most every 100 ms; the
+ * hotkeys are described again when the binds changed, but not while
+ * the menu, which counts a change each frame, is open */
+void android_session_poll(int64_t now_us)
+{
+   JNIEnv *env;
+   const char *state;
+   const char *core              = "";
+   const char *corename          = "";
+   const char *content           = "";
+   const char *netplay           = "";
+   bool menu                     = false;
+   double fps                    = 0;
+   unsigned gen;
+   runloop_state_t *runloop_st   = runloop_state_get_ptr();
+   bool idle                     = retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL);
+
+   if (!g_android || !g_android->announceSession)
+      return;
+   if (     android_session_polled
+         && now_us - android_session_polled < 100000)
+      return;
+   android_session_polled = now_us;
+
+#ifdef HAVE_MENU
+   menu = (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE) != 0;
+#endif
+   gen  = input_config_binds_generation() + 1;
+   if (!android_session_gen || (!menu && gen != android_session_gen))
+   {
+      input_hotkeys_describe(android_session_hotkeys,
+            sizeof(android_session_hotkeys));
+      android_session_gen = gen;
+   }
+
+   if (idle)
+      state = "idle";
+   else
+   {
+      state = (menu || (runloop_st->flags & RUNLOOP_FLAG_PAUSED))
+         ? "paused" : "active";
+      core     = path_basename(path_get(RARCH_PATH_CORE));
+      corename = runloop_st->system.info.library_name
+         ? runloop_st->system.info.library_name : "";
+      content  = path_get(RARCH_PATH_CONTENT);
+      fps      = video_state_get_ptr()->av_info.timing.fps;
+#ifdef HAVE_NETWORKING
+      if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+         netplay = netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL)
+            ? "host"
+            : netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_CONNECTED, NULL)
+            ? "client" : "";
+#endif
+   }
+
+   snprintf(android_session_next, sizeof(android_session_next),
+         "%s\n%s\n%s\n%s\n%s\n%d\n%s\n%.3f", state, core, corename,
+         content ? content : "", android_session_hotkeys, menu, netplay, fps);
+   if (string_is_equal(android_session_next, android_session_sent))
+      return;
+   strlcpy(android_session_sent, android_session_next,
+         sizeof(android_session_sent));
+
+   if ((env = jni_thread_getenv()))
+   {
+      jstring jstate    = (*env)->NewStringUTF(env, state);
+      jstring jcore     = (*env)->NewStringUTF(env, core ? core : "");
+      jstring jcorename = (*env)->NewStringUTF(env, corename);
+      jstring jcontent  = (*env)->NewStringUTF(env, content ? content : "");
+      jstring jhotkeys  = (*env)->NewStringUTF(env, android_session_hotkeys);
+      jstring jnetplay  = (*env)->NewStringUTF(env, netplay);
+      CALL_VOID_METHOD_PARAM(env, g_android->activity->clazz,
+            g_android->announceSession, jstate, jcore, jcorename, jcontent,
+            jhotkeys, (jboolean)menu, jnetplay, (jdouble)fps);
+      (*env)->DeleteLocalRef(env, jstate);
+      (*env)->DeleteLocalRef(env, jcore);
+      (*env)->DeleteLocalRef(env, jcorename);
+      (*env)->DeleteLocalRef(env, jcontent);
+      (*env)->DeleteLocalRef(env, jhotkeys);
+      (*env)->DeleteLocalRef(env, jnetplay);
+   }
+}
+
 bool is_screen_reader_enabled(void)
 {
    JNIEnv *env = jni_thread_getenv();

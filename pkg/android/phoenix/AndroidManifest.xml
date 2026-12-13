@@ -16,6 +16,11 @@
     <!-- Android 6-12 -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <!-- Retroid Tools' session record: the game and its hotkeys' buttons -->
+    <uses-permission android:name="local.retroid.tools.permission.SESSIONS" />
+    <queries>
+        <package android:name="local.retroid.tools" />
+    </queries>
     <application
 	android:allowNativeHeapPointerTagging="false"
         android:name="com.retroarch.playcore.RetroArchApplication"
@@ -30,6 +35,7 @@
         android:requestLegacyExternalStorage="true"
         android:enableOnBackInvokedCallback="false"
         tools:ignore="UnusedAttribute">
+        <meta-data android:name="local.retroid.tools.sessions" android:value="emulator" />
         <activity android:name="com.retroarch.browser.retroactivity.RetroActivityFuture" android:exported="true" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|density|colorMode|layoutDirection" android:theme="@android:style/Theme.NoTitleBar.Fullscreen" android:launchMode="singleInstance">
             <meta-data android:name="android.app.lib_name" android:value="retroarch-activity" />
             <meta-data android:name="android.app.func_name" android:value="ANativeActivity_onCreate" />

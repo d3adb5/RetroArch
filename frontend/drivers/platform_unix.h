@@ -356,6 +356,7 @@ struct android_app
    jmethodID renewSecondSurface;
    jmethodID moveToDisplay;
    jmethodID setBlankDisplays;
+   jmethodID announceSession;
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    jmethodID addSafeStartShortcut;
 #endif
@@ -527,6 +528,10 @@ void android_input_flush_pending_state(void);
  * the same reason as the flush above, and only from there: entering Java
  * is only safe on the OS stack. No-op when nothing is pending. */
 void android_input_flush_pending_haptics(void);
+
+/* Tells Retroid Tools of a change to what runs or to the buttons of the
+ * hotkeys. Called from the runloop, which enters Java on the OS stack. */
+void android_session_poll(int64_t now_us);
 
 /* App thread: the input reader, started before the first command is
  * read and stopped at teardown. False if it could not be started. */

@@ -10906,6 +10906,7 @@ int runloop_iterate(void)
    /* Same poll, same reason: entering Java is only safe on the OS
     * stack, and a libco core reaches the poll on its own. */
    android_input_flush_pending_haptics();
+   android_session_poll(current_time);
 #endif
 
    /* Tick deferred shader compilation (one pass per frame) */

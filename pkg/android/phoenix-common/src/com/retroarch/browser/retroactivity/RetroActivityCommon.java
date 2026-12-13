@@ -105,6 +105,8 @@ public class RetroActivityCommon extends NativeActivity
   private boolean mStartupSettingsPaused;
   public boolean sustainedPerformanceMode = true;
   public int screenOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+  /* Retroid Tools' session record; made at the first announcement. */
+  private RetroSessions mSessions;
 
   /* USB HID rumble: action string for the runtime permission broadcast. */
   private static final String ACTION_USB_PERMISSION = "com.retroarch.USB_PERMISSION";
@@ -1129,7 +1131,19 @@ public class RetroActivityCommon extends NativeActivity
   // Use a separate JNI function to explicitly trigger the readback.
   public void onRetroArchExit()
   {
+      if (mSessions != null)
+        mSessions.close();
       finish();
+  }
+
+  /* Called by the runloop on a change: what runs, and the buttons of the
+   * hotkeys (null: not known). */
+  public void announceSession(String state, String core, String corename,
+      String content, String hotkeys, boolean menu, String netplay, double fps)
+  {
+    if (mSessions == null)
+      mSessions = new RetroSessions(this);
+    mSessions.set(state, core, corename, content, hotkeys, menu, netplay, fps);
   }
 
   public int getVolumeCount()
