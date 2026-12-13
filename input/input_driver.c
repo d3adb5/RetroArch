@@ -422,6 +422,24 @@ static const struct retro_keybind *input_hotkey_bind_own(unsigned i);
     : ((port) != input_hotkey_port_seen)     ? &input_hotkey_bind_none \
     : (input_hotkey_port_own < 0)            ? &input_config_binds[0][(i)] \
     :                                          input_hotkey_bind_own(i))
+
+#ifdef ANDROID
+/* The RetroPad buttons of each input_combo_type, after NONE */
+static const uint8_t input_hotkeys_combo_ids[INPUT_COMBO_LAST - 1][5] = {
+   { RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_Y,
+     RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R, 0xFF },
+   { RETRO_DEVICE_ID_JOYPAD_L3, RETRO_DEVICE_ID_JOYPAD_R3, 0xFF },
+   { RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R,
+     RETRO_DEVICE_ID_JOYPAD_START, RETRO_DEVICE_ID_JOYPAD_SELECT, 0xFF },
+   { RETRO_DEVICE_ID_JOYPAD_START, RETRO_DEVICE_ID_JOYPAD_SELECT, 0xFF },
+   { RETRO_DEVICE_ID_JOYPAD_L3, RETRO_DEVICE_ID_JOYPAD_R, 0xFF },
+   { RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R, 0xFF },
+   { RETRO_DEVICE_ID_JOYPAD_START, 0xFF },
+   { RETRO_DEVICE_ID_JOYPAD_SELECT, 0xFF },
+   { RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_SELECT, 0xFF },
+   { RETRO_DEVICE_ID_JOYPAD_L2, RETRO_DEVICE_ID_JOYPAD_R2, 0xFF }
+};
+#endif
 struct retro_keybind *input_autoconf_binds[MAX_USERS] = {
    input_binds_no_profile, input_binds_no_profile, input_binds_no_profile,
    input_binds_no_profile, input_binds_no_profile, input_binds_no_profile,
@@ -20474,6 +20492,99 @@ void input_first_press_set_by_hand(unsigned user)
    if (user < MAX_USERS)
       input_driver_st.first_press_assigned &= ~(1U << user);
 }
+
+#ifdef ANDROID
+/* A bind's button on the hotkey port, or NO_BTN: its own, else the
+ * profile's, as a pad is read; hats are left out */
+static uint16_t input_hotkeys_button(unsigned port,
+      const struct retro_keybind *autob, unsigned id)
+{
+   uint16_t key = INPUT_CONFIG_BIND(port, id)->joykey;
+   if (key == NO_BTN && autob)
+      key = autob[id].joykey;
+   return GET_HAT_DIR(key) ? NO_BTN : key;
+}
+
+static size_t input_hotkeys_append(char *s, size_t _len, size_t len,
+      const char *name, const uint16_t *keys, unsigned count)
+{
+   unsigned k;
+   char group[128];
+   size_t n = strlcpy(group, _len ? " " : "", sizeof(group));
+   n += strlcpy(group + n, name, sizeof(group) - n);
+   for (k = 0; k < count && n < sizeof(group); k++)
+      n += snprintf(group + n, sizeof(group) - n, "%c%u",
+            k ? '+' : ':', (unsigned)keys[k]);
+   /* a group that does not fit is left out whole */
+   if (n >= sizeof(group) || _len + n >= len)
+      return _len;
+   return _len + strlcpy(s + _len, group, len - _len);
+}
+
+/* "name:key[+key...]" for each hotkey a button of the hotkey port's
+ * controller works, Hotkey Enable's button included, and the menu and
+ * quit gamepad combos: the buttons as Android keycodes */
+size_t input_hotkeys_describe(char *s, size_t len)
+{
+   unsigned i;
+   size_t _len                       = 0;
+   settings_t *settings              = config_get_ptr();
+   unsigned port                     = input_hotkey_port_seen;
+   unsigned joy_idx                  = settings->uints.input_joypad_index[port];
+   const struct retro_keybind *autob = (joy_idx < MAX_USERS)
+         ? input_autoconf_binds[joy_idx] : NULL;
+   const struct retro_keybind *en    = INPUT_CONFIG_BIND(port,
+         RARCH_ENABLE_HOTKEY);
+   uint16_t enable                   = input_hotkeys_button(port, autob,
+         RARCH_ENABLE_HOTKEY);
+   /* an enabler on an axis or a hat: no button set works a hotkey */
+   bool reachable                    = enable != NO_BTN
+         || (   en->joyaxis == AXIS_NONE
+             && (en->joykey == NO_BTN)
+             && (!autob || (  autob[RARCH_ENABLE_HOTKEY].joyaxis == AXIS_NONE
+                           && autob[RARCH_ENABLE_HOTKEY].joykey  == NO_BTN)));
+   unsigned combos[2];
+   const char *combo_names[2];
+
+   if (!len)
+      return 0;
+   s[0] = '\0';
+   for (i = RARCH_FIRST_META_KEY; reachable && i < RARCH_BIND_LIST_END; i++)
+   {
+      uint16_t keys[2];
+      const char *name;
+      if (i == RARCH_ENABLE_HOTKEY)
+         continue;
+      if (     (keys[0] = input_hotkeys_button(port, autob, i)) == NO_BTN
+            || !(name = input_config_bind_map_get_base(i)))
+         continue;
+      keys[1] = enable;
+      _len    = input_hotkeys_append(s, _len, len, name, keys,
+            (enable == NO_BTN || enable == keys[0]) ? 1 : 2);
+   }
+
+   combos[0]      = settings->uints.input_menu_toggle_gamepad_combo;
+   combos[1]      = settings->uints.input_quit_gamepad_combo;
+   combo_names[0] = "menu_combo";
+   combo_names[1] = "quit_combo";
+   for (i = 0; i < 2; i++)
+   {
+      unsigned k;
+      uint16_t keys[4];
+      const uint8_t *ids;
+      if (combos[i] == INPUT_COMBO_NONE || combos[i] >= INPUT_COMBO_LAST)
+         continue;
+      ids = input_hotkeys_combo_ids[combos[i] - 1];
+      for (k = 0; k < 4 && ids[k] != 0xFF; k++)
+         if ((keys[k] = input_hotkeys_button(port, autob, ids[k])) == NO_BTN)
+            break;
+      if (k < 4 && ids[k] != 0xFF)
+         continue;
+      _len = input_hotkeys_append(s, _len, len, combo_names[i], keys, k);
+   }
+   return _len;
+}
+#endif
 
 /* Whichever was pressed, the user's controller and its keys go to
  * the core port together, so the notification names both. */

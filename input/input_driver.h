@@ -2958,6 +2958,13 @@ void input_config_bind_names_take(unsigned user, unsigned id,
       struct input_bind_label *got);
 void input_autoconf_bind_names_take(unsigned port, unsigned id,
       struct input_bind_label *got);
+#ifdef ANDROID
+/* What works RetroArch's hotkeys from the hotkey port's controller, for
+ * another app to give way to: "name:key[+key...]" groups, space
+ * separated, Android keycodes. Writes at most @len bytes; the length. */
+size_t input_hotkeys_describe(char *s, size_t len);
+#endif
+
 /* One of a user's binds is called nothing again. */
 void input_config_bind_names_drop(unsigned user, unsigned id);
 /* Nothing of what the controller on @port has is called anything. */
