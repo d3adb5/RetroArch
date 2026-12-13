@@ -1247,7 +1247,8 @@ static uint32_t gfx_widgets_style_rgb(const char *value, uint32_t fallback)
 }
 
 /* NOTICE_STYLE.md, version 1: key = value lines, '#' comments, values
- * quoted or not. Anything but version 1 leaves the style off. */
+ * quoted or not. Later versions are read for the keys known here; no
+ * version leaves the style off. */
 static void gfx_widgets_style_parse(gfx_widget_style_t *style, char *text)
 {
    unsigned version   = 0;
@@ -1326,7 +1327,7 @@ static void gfx_widgets_style_parse(gfx_widget_style_t *style, char *text)
    if (style->text_size < 8.0f || style->text_size > 32.0f)
       style->text_size = 15.0f;
 
-   style->enabled        = enabled && version == 1;
+   style->enabled        = enabled && version >= 1;
    style->opacity        = opacity / 100.0f;
    style->text           = (text_rgb  << 8) | 0xFF;
    style->text_secondary = (secondary << 8) | 0xFF;
