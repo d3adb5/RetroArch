@@ -39,6 +39,10 @@ struct gfx_widget_screenshot_state
    unsigned dims;
    unsigned thumbnail_dims;
    unsigned shotname_length;
+   /* Under a notification style: the card's width, the margin around
+    * the picture in it */
+   unsigned card_width;
+   unsigned card_margin;
 
    float scale_factor;
    float y;
@@ -71,6 +75,8 @@ static gfx_widget_screenshot_state_t p_w_screenshot_st = {
    0,             /* dims */
    0,             /* thumbnail_dims */
    0,             /* shotname_length */
+   0,             /* card_width */
+   0,             /* card_margin */
    0.0f,          /* scale_factor */
    0.0f,          /* y */
    0.0f,          /* alpha */
@@ -309,28 +315,63 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
    /* Not cached at init: the instance changes when the threaded
     * video worker takes the widgets over */
    gfx_animation_t          *p_anim     = anim_widgets_get_ptr();
-   gfx_widget_font_data_t* font_regular = &p_dispwidget->gfx_widget_fonts.regular;
-   int padding                          = (VIDEO_SCALE_H(state->dims)
+   gfx_widget_font_data_t* font_regular = GFX_WIDGETS_NOTICE_FONT(p_dispwidget);
+   bool styled                          = p_dispwidget->style.enabled;
+   /* A style's card: inset at the top left, or centred at the bottom
+    * for a state slot; its picture and text inside a margin */
+   unsigned box_h                       = VIDEO_SCALE_H(state->dims)
+         - (styled ? p_dispwidget->style_inset : 0);
+   float box_x                          = 0.0f;
+   float box_y                          = state->y;
+   float pic_x                          = 0.0f;
+   float pic_y                          = state->y;
+   int padding                          = (box_h
          - (font_regular->line_height * 2.0f)) / 2.0f;
+
+   if (styled)
+   {
+      box_x = state->state_slot
+         ? (float)(VIDEO_SCALE_W(video_info->dims) - state->card_width) * 0.5f
+         : (float)p_dispwidget->style_inset;
+      if (!state->state_slot)
+         box_y += p_dispwidget->style_inset;
+      pic_x   = box_x + state->card_margin;
+      pic_y   = box_y + state->card_margin;
+   }
 
    /* Screenshot */
    if (state->loaded)
    {
       char shotname[256];
       gfx_animation_ctx_ticker_t ticker;
+      float text_x = pic_x + VIDEO_SCALE_W(state->thumbnail_dims)
+            + (styled ? (int)p_dispwidget->notice_padding : padding);
 
-      gfx_display_set_alpha(p_dispwidget->backdrop_orig, DEFAULT_BACKDROP);
+      if (styled)
+      {
+         float surface[16];
+         memcpy(surface, p_dispwidget->style.surface, sizeof(surface));
+         gfx_display_set_alpha(surface, p_dispwidget->style.opacity);
+         gfx_widgets_draw_box(p_dispwidget, p_disp, userdata,
+               video_info->dims, box_x, box_y,
+               state->card_width, box_h,
+               p_dispwidget->style_corner, surface);
+      }
+      else
+      {
+         gfx_display_set_alpha(p_dispwidget->backdrop_orig, DEFAULT_BACKDROP);
 
-      gfx_display_draw_quad(
-            p_disp,
-            userdata,
-            video_info->dims,
-            0, state->y,
-            state->dims,
-            video_info->dims,
-            p_dispwidget->backdrop_orig,
-            NULL
-            );
+         gfx_display_draw_quad(
+               p_disp,
+               userdata,
+               video_info->dims,
+               0, state->y,
+               state->dims,
+               video_info->dims,
+               p_dispwidget->backdrop_orig,
+               NULL
+               );
+      }
 
       gfx_display_set_alpha(pure_white, 0.5f);
 
@@ -344,8 +385,8 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
                video_info->dims,
                state->thumbnail_dims,
                GFX_SURFACE_HANDLE(state->texture),
-               0,
-               state->y,
+               pic_x,
+               pic_y,
                0.0f, /* rad */
                1.0f, /* cos(rad)   = cos(0)  = 1.0f */
                0.0f, /* sine(rad)  = sine(0) = 0.0f */
@@ -366,8 +407,8 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
                p_disp,
                userdata,
                video_info->dims,
-               0,
-               state->y,
+               pic_x,
+               pic_y,
                state->thumbnail_dims,
                video_info->dims,
                background_color,
@@ -378,10 +419,10 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
             (state->state_slot)
                   ? msg_hash_to_str(MSG_STATE_SLOT)
                   : msg_hash_to_str(MSG_SCREENSHOT_SAVED),
-            VIDEO_SCALE_W(state->thumbnail_dims) + padding,
-            padding + font_regular->line_ascender + state->y,
+            text_x,
+            padding + font_regular->line_ascender + box_y,
             video_info->dims,
-            TEXT_COLOR_FAINT,
+            styled ? p_dispwidget->style.text_secondary : TEXT_COLOR_FAINT,
             TEXT_ALIGN_LEFT,
             true);
 
@@ -397,11 +438,11 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
 
       gfx_widgets_draw_text(font_regular,
             shotname,
-            VIDEO_SCALE_W(state->thumbnail_dims) + padding,
-            VIDEO_SCALE_H(state->dims) - padding
-               - font_regular->line_descender + state->y,
+            text_x,
+            box_h - padding
+               - font_regular->line_descender + box_y,
             video_info->dims,
-            TEXT_COLOR_INFO,
+            styled ? p_dispwidget->style.text : TEXT_COLOR_INFO,
             TEXT_ALIGN_LEFT,
             true);
    }
@@ -432,9 +473,10 @@ static void gfx_widget_screenshot_iterate(
    settings_t *settings = config_get_ptr();
    dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
    gfx_widget_screenshot_state_t *state = &p_w_screenshot_st;
-   gfx_widget_font_data_t* font_regular = &p_dispwidget->gfx_widget_fonts.regular;
-   unsigned padding                     = p_dispwidget->simple_widget_padding;
+   gfx_widget_font_data_t* font_regular = GFX_WIDGETS_NOTICE_FONT(p_dispwidget);
+   unsigned padding                     = p_dispwidget->notice_padding;
    unsigned duration                    = settings->uints.notification_show_screenshot_duration;
+   bool styled                          = p_dispwidget->style.enabled;
    mpsc_stack_node_t *link              =
          mpsc_stack_reverse(mpsc_stack_drain(&screenshot_pending));
 
@@ -491,15 +533,29 @@ static void gfx_widget_screenshot_iterate(
 
       state->dims   = VIDEO_SCALE_PACK(VIDEO_SCALE_W(dims),
             font_regular->line_height * 4);
+      state->card_margin = 0;
 
-      state->scale_factor = gfx_widgets_get_thumbnail_scale_factor(
-            state->dims, state->texture_dims);
+      /* A style's picture sits inside the card's margin */
+      if (styled)
+      {
+         state->card_margin = (padding * 3) / 4;
+         state->scale_factor = gfx_widgets_get_thumbnail_scale_factor(
+               VIDEO_SCALE_PACK(VIDEO_SCALE_W(dims),
+                  VIDEO_SCALE_H(state->dims) - state->card_margin * 2),
+               state->texture_dims);
+      }
+      else
+         state->scale_factor = gfx_widgets_get_thumbnail_scale_factor(
+               state->dims, state->texture_dims);
 
       /* State slot is double size and at the bottom */
       if (state->state_slot)
       {
          VIDEO_SCALE_PUT_H(state->dims, VIDEO_SCALE_H(state->dims) * 2);
-         state->scale_factor *= 2;
+         state->scale_factor *= styled
+               ? (float)(VIDEO_SCALE_H(state->dims) - state->card_margin * 2)
+               / (float)(VIDEO_SCALE_H(state->dims) / 2 - state->card_margin * 2)
+               : 2;
          state->y             = VIDEO_SCALE_H(dims)
                               - VIDEO_SCALE_H(state->dims);
          duration             = NOTIFICATION_SHOW_SCREENSHOT_DURATION_FAST;
@@ -524,6 +580,53 @@ static void gfx_widget_screenshot_iterate(
       state->shotname_length  = (VIDEO_SCALE_W(dims)
             - VIDEO_SCALE_W(state->thumbnail_dims) - padding*2)
             / font_regular->glyph_width;
+
+      /* A style's card hugs its text, inset from the screen's edges
+       * and lower by the inset, which the slide out covers too */
+      if (styled)
+      {
+         unsigned inset;
+         unsigned text_left;
+         unsigned max_width;
+         const char *title;
+         int title_width;
+         int name_width;
+         unsigned text_width;
+
+         /* No picture (no thumbnail for the slot): text alone */
+         if (!VIDEO_SCALE_H(state->texture_dims))
+            state->thumbnail_dims = 0;
+
+         inset              = p_dispwidget->style_inset;
+         text_left          = state->card_margin
+               + VIDEO_SCALE_W(state->thumbnail_dims) + padding;
+         max_width          = VIDEO_SCALE_W(dims) - inset * 2;
+         title              = state->state_slot
+               ? msg_hash_to_str(MSG_STATE_SLOT)
+               : msg_hash_to_str(MSG_SCREENSHOT_SAVED);
+         title_width        = font_driver_get_message_width(font_regular->font,
+               title, strlen(title), 1.0f);
+         name_width         = font_driver_get_message_width(font_regular->font,
+               state->shotname, strlen(state->shotname), 1.0f);
+         text_width         = (unsigned)MAX(MAX(title_width, name_width), 0);
+
+         state->card_width  = text_left + text_width + padding;
+         if (state->card_width <= max_width)
+            state->shotname_length = (unsigned)strlen(state->shotname);
+         else
+         {
+            /* Too long: the name scrolls in what is left */
+            state->card_width      = max_width;
+            state->shotname_length = (text_left + padding < max_width)
+                  ? (max_width - text_left - padding)
+                     / font_regular->glyph_width
+                  : 0;
+         }
+
+         VIDEO_SCALE_PUT_H(state->dims, VIDEO_SCALE_H(state->dims) + inset);
+         if (state->state_slot)
+            state->y = VIDEO_SCALE_H(dims) - VIDEO_SCALE_H(state->dims);
+      }
 
       timer.cb                = gfx_widget_screenshot_end;
       timer.userdata          = p_dispwidget;

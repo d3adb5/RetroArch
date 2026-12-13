@@ -481,7 +481,7 @@ static void android_display_server_get_video_output_prev(void *data)
 /* getResources().getDisplayMetrics().densityDpi; 0 when it cannot be
  * read.  What Android itself scales by, including the user's display
  * size setting. */
-static int android_display_density_dpi(void)
+int android_display_density_dpi(void)
 {
    JNIEnv *env = jni_thread_getenv();
    jclass cls;

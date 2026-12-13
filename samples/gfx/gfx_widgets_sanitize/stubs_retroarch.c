@@ -61,6 +61,7 @@
  */
 
 #include <stddef.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <boolean.h>
@@ -254,6 +255,31 @@ bool gfx_surface_submit_buffer(gfx_surface_t *s,
 { (void)s; (void)type; (void)buf; (void)len; (void)supports_rgba;
   return false; }
 void gfx_surface_free(gfx_surface_t *s) { (void)s; }
+
+/* The notification style file: there is none here */
+bool path_get_mtime(const char *path, int64_t *mtime)
+{ (void)path; (void)mtime; return false; }
+int64_t path_get_size(const char *path) { (void)path; return -1; }
+int64_t filestream_read_file(const char *path, void **buf, int64_t *len)
+{ (void)path; (void)len; *buf = NULL; return 0; }
+/* The corner mask: taken and freed, as an image that is refused */
+bool gfx_surface_submit_image(gfx_surface_t *s, struct texture_image *img)
+{
+   (void)s;
+   if (img)
+   {
+      free(img->pixels);
+      free(img);
+   }
+   return false;
+}
+void gfx_display_draw_texture_slice(gfx_display_t *p_disp, void *userdata,
+      unsigned video_dims, int x, int y, unsigned src_dims,
+      unsigned dst_dims, unsigned dims, float *color, unsigned offset,
+      float scale_factor, uintptr_t texture, math_matrix_4x4 *mymat)
+{ (void)p_disp; (void)userdata; (void)video_dims; (void)x; (void)y;
+  (void)src_dims; (void)dst_dims; (void)dims; (void)color; (void)offset;
+  (void)scale_factor; (void)texture; (void)mymat; }
 
 font_data_t *gfx_display_font_file(gfx_display_t *p_disp, char *fontpath,
       float font_size, bool is_threaded)

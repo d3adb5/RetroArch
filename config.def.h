@@ -1438,6 +1438,10 @@
 #define DEFAULT_NOTIFICATION_SHOW_SCREENSHOT_FLASH 0
 #endif
 
+/* Notification style file: colours, corners and text size of the
+ * notices; empty: the built-in look */
+#define DEFAULT_NOTIFICATION_STYLE_PATH ""
+
 /* Display a notification when setting the refresh rate*/
 #if defined(_3DS) || (defined(DINGUX) && defined(DINGUX_BETA))
 /* 3DS and OpenDingux Beta devices set refresh rate

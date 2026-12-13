@@ -1617,6 +1617,7 @@ typedef struct settings
       char path_libretro_info[PATH_MAX_LENGTH];
       char path_cheat_settings[PATH_MAX_LENGTH];
       char path_font[PATH_MAX_LENGTH];
+      char path_notification_style[PATH_MAX_LENGTH];
       char path_rgui_theme_preset[PATH_MAX_LENGTH];
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
       char path_vulkan_driver[PATH_MAX_LENGTH];

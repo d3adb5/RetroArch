@@ -909,6 +909,21 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
       memcpy(margin_shadow_right_color, state->margin_shadow_right_color,
             sizeof(margin_shadow_right_color));
 
+      /* A notification style's colours: its background for the black,
+       * its texts for the text and the icon */
+      if (p_dispwidget->style.enabled)
+      {
+         uint32_t background = p_dispwidget->style.background;
+         GFX_WIDGETS_SET_RGB(bg_color, background);
+         GFX_WIDGETS_SET_RGB(bg_shadow_top_color, background);
+         GFX_WIDGETS_SET_RGB(bg_shadow_bottom_color, background);
+         GFX_WIDGETS_SET_RGB(margin_shadow_left_color, background);
+         GFX_WIDGETS_SET_RGB(margin_shadow_right_color, background);
+         GFX_WIDGETS_SET_RGB(icon_color, p_dispwidget->style.text >> 8);
+         content_name_color = p_dispwidget->style.text;
+         system_name_color  = p_dispwidget->style.text_secondary;
+      }
+
 #ifdef HAVE_MENU
       /* Draw nothing if menu is currently active */
       if (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)

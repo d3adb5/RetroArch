@@ -336,6 +336,9 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
       const unsigned video_height            = VIDEO_SCALE_H(video_info->dims);
       const unsigned spacing                 = MIN(video_width, video_height) / 64;
       const unsigned widget_height           = p_dispwidget->gfx_widget_fonts.regular.line_height + (CHEEVO_LBOARD_DISPLAY_PADDING - 1) * 2;
+      const bool styled                      = p_dispwidget->style.enabled;
+      /* A style rounds the trackers' ends, room made beside the text */
+      const unsigned end_padding             = styled ? widget_height / 3 : 0;
       unsigned y                             = video_height;
       char buffer[2] = "0";
       const char* ptr;
@@ -346,22 +349,23 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
 
       for (i = 0; i < state->tracker_count; ++i)
       {
-         const unsigned widget_width = state->tracker_info[i].width;
+         const unsigned widget_width = state->tracker_info[i].width
+               + end_padding * 2;
          x                           = video_width - widget_width - spacing;
          y                          -= (widget_height + spacing);
 
          /* Backdrop */
-         gfx_display_draw_quad(
+         gfx_widgets_draw_box(
+               p_dispwidget,
                p_disp,
                video_info->userdata,
                VIDEO_SCALE_PACK(video_width, video_height),
-               (int)x, (int)y, VIDEO_SCALE_PACK(widget_width, widget_height),
-               VIDEO_SCALE_PACK(video_width, video_height),
-               p_dispwidget->backdrop_orig,
-               NULL);
+               (int)x, (int)y, widget_width, widget_height,
+               styled ? widget_height / 2 : 0,
+               p_dispwidget->backdrop_orig);
 
          /* Text */
-         char_x = (float)(x + CHEEVO_LBOARD_DISPLAY_PADDING);
+         char_x = (float)(x + end_padding + CHEEVO_LBOARD_DISPLAY_PADDING);
          char_y = (float)(y + widget_height - (CHEEVO_LBOARD_DISPLAY_PADDING - 1)
                - p_dispwidget->gfx_widget_fonts.regular.line_descender);
 
@@ -564,11 +568,15 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
       {
          char loading_buffer[8] = "RA ...";
          const char *disconnected_text = state->disconnected ? "! RA !" : loading_buffer;
-         const unsigned disconnect_widget_width = font_driver_get_message_width(
-            state->dispwidget_ptr->gfx_widget_fonts.msg_queue.font,
-            disconnected_text, strlen(disconnected_text), 1) + CHEEVO_LBOARD_DISPLAY_PADDING * 2;
          const unsigned disconnect_widget_height =
             p_dispwidget->gfx_widget_fonts.msg_queue.line_height + (CHEEVO_LBOARD_DISPLAY_PADDING - 1) * 2;
+         /* A style's pill: the notices' surface, room for its round ends */
+         const unsigned disconnect_padding = styled
+            ? disconnect_widget_height / 2 : CHEEVO_LBOARD_DISPLAY_PADDING;
+         const unsigned disconnect_widget_width = font_driver_get_message_width(
+            state->dispwidget_ptr->gfx_widget_fonts.msg_queue.font,
+            disconnected_text, strlen(disconnected_text), 1) + disconnect_padding * 2;
+         float surface[16];
          x  = video_width - disconnect_widget_width - spacing;
          y -= disconnect_widget_height + spacing;
 
@@ -581,25 +589,37 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
          }
 
          /* Backdrop */
-         gfx_display_draw_quad(
-            p_disp,
-            video_info->userdata,
-            VIDEO_SCALE_PACK(video_width, video_height),
-            (int)x, (int)y, VIDEO_SCALE_PACK(disconnect_widget_width,
-                  disconnect_widget_height),
-            VIDEO_SCALE_PACK(video_width, video_height),
-            p_dispwidget->backdrop_orig,
-            NULL);
+         if (styled)
+         {
+            memcpy(surface, p_dispwidget->style.surface, sizeof(surface));
+            gfx_display_set_alpha(surface, p_dispwidget->style.opacity);
+            gfx_widgets_draw_box(p_dispwidget, p_disp, video_info->userdata,
+               VIDEO_SCALE_PACK(video_width, video_height),
+               (int)x, (int)y, disconnect_widget_width,
+               disconnect_widget_height, disconnect_widget_height / 2,
+               surface);
+         }
+         else
+            gfx_display_draw_quad(
+               p_disp,
+               video_info->userdata,
+               VIDEO_SCALE_PACK(video_width, video_height),
+               (int)x, (int)y, VIDEO_SCALE_PACK(disconnect_widget_width,
+                     disconnect_widget_height),
+               VIDEO_SCALE_PACK(video_width, video_height),
+               p_dispwidget->backdrop_orig,
+               NULL);
 
          /* Text */
-         char_x = (float)(x + CHEEVO_LBOARD_DISPLAY_PADDING);
+         char_x = (float)(x + disconnect_padding);
          char_y = (float)(y + disconnect_widget_height - (CHEEVO_LBOARD_DISPLAY_PADDING - 1)
             - p_dispwidget->gfx_widget_fonts.msg_queue.line_descender);
 
          gfx_widgets_draw_text(&p_dispwidget->gfx_widget_fonts.msg_queue,
             disconnected_text, char_x, char_y,
             VIDEO_SCALE_PACK(video_width, video_height),
-            TEXT_COLOR_INFO, TEXT_ALIGN_LEFT, true);
+            styled ? p_dispwidget->style.text : TEXT_COLOR_INFO,
+            TEXT_ALIGN_LEFT, true);
       }
    }
 
