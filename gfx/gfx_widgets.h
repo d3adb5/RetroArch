@@ -75,12 +75,10 @@ do \
    } \
 } while (0)
 
-/* The font notices take their size from: the message queue's under a
- * notification style, the regular one otherwise */
+/* The font notices take their size from, with a notification style
+ * or without */
 #define GFX_WIDGETS_NOTICE_FONT(p_dispwidget) \
-   ((p_dispwidget)->style.enabled \
-    ? &(p_dispwidget)->gfx_widget_fonts.msg_queue \
-    : &(p_dispwidget)->gfx_widget_fonts.regular)
+   (&(p_dispwidget)->gfx_widget_fonts.regular)
 
 RETRO_BEGIN_DECLS
 
@@ -204,8 +202,7 @@ typedef struct
    uint32_t background;      /* 0xRRGGBB */
    float opacity;
    float corner;             /* dp */
-   float text_size;          /* sp */
-   float dp;                 /* pixels per dp; 0: from the widget scale */
+   float text_size;          /* sp: the message font's size, the dp's measure */
    bool enabled;
    bool pill;                /* one-line notices round-ended */
 } gfx_widget_style_t;

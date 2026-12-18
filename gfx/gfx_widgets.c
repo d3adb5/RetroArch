@@ -40,9 +40,6 @@
 #ifdef HAVE_THREADS
 #include "video_thread_wrapper.h"
 #endif
-#ifdef ANDROID
-#include "../frontend/drivers/platform_unix.h"
-#endif
 
 #ifdef HAVE_MENU
 #include "../menu/menu_defines.h"
@@ -59,9 +56,6 @@
 
 #define BASE_FONT_SIZE      32.0f
 #define MSG_QUEUE_FONT_SIZE 20.0f
-/* Where the display's density is unknown, the regular font's size is
- * taken as this many sp: a style's sizes in dp and sp scale from it */
-#define STYLE_BASE_SP       24.0f
 /* Radius of the corner mask's disc, in texels */
 #define CORNER_MASK_RADIUS  32
 #define STYLE_FILE_MAX      4096
@@ -1374,16 +1368,6 @@ void gfx_widgets_style_check(void)
          free(buf);
       }
    }
-#ifdef ANDROID
-   /* Sizes in dp and sp as Android's own, the display size included */
-   if (style.enabled)
-   {
-      int dpi = android_display_density_dpi();
-      if (dpi > 0)
-         style.dp = dpi / 160.0f;
-   }
-#endif
-
    widget_style_next = style;
    retro_atomic_store_release_int(&widget_style_ready, 1);
 }
@@ -1567,23 +1551,13 @@ static void gfx_widgets_layout(
       bool is_threaded, const char *dir_assets, char *font_path)
 {
    size_t i;
-   /* A style sets the message font's size, which the notices use */
+   /* A style keeps the fonts' sizes: the widget scale alone sets them */
    float msg_queue_font_size     = MSG_QUEUE_FONT_SIZE;
 
    if (retro_atomic_load_acquire_int(&widget_style_ready))
    {
       p_dispwidget->style        = widget_style_next;
       retro_atomic_store_release_int(&widget_style_ready, 0);
-   }
-   if (p_dispwidget->style.enabled)
-   {
-      /* Font sizes are scaled by the widget scale */
-      if (p_dispwidget->style.dp > 0.0f && p_dispwidget->last_scale_factor > 0.0f)
-         msg_queue_font_size     = p_dispwidget->style.text_size
-               * p_dispwidget->style.dp / p_dispwidget->last_scale_factor;
-      else
-         msg_queue_font_size     = BASE_FONT_SIZE
-               * p_dispwidget->style.text_size / STYLE_BASE_SP;
    }
 
    /* Recorded here rather than at the call sites, so context reset
@@ -1654,12 +1628,10 @@ static void gfx_widgets_layout(
    p_dispwidget->notice_height                    = p_dispwidget->simple_widget_height;
    if (p_dispwidget->style.enabled)
    {
-      float dp = (p_dispwidget->style.dp > 0.0f) ? p_dispwidget->style.dp
-            : p_dispwidget->last_scale_factor * BASE_FONT_SIZE / STYLE_BASE_SP;
-      float line_height                           = p_dispwidget->gfx_widget_fonts.msg_queue.line_height;
+      /* The style's text size is the message font's: its dp follow */
+      float dp = p_dispwidget->last_scale_factor * MSG_QUEUE_FONT_SIZE
+            / p_dispwidget->style.text_size;
 
-      p_dispwidget->notice_padding                = line_height * (2.0f / 3.0f) + 0.5f;
-      p_dispwidget->notice_height                 = line_height + p_dispwidget->notice_padding;
       p_dispwidget->style_corner                  = p_dispwidget->style.corner * dp + 0.5f;
       p_dispwidget->style_inset                   = 12.0f * dp + 0.5f;
       p_dispwidget->style_gap                     = 6.0f * dp + 0.5f;
