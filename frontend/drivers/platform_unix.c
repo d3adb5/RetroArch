@@ -179,6 +179,21 @@ static char android_session_sent[PATH_MAX_LENGTH * 2 + 1280];
 static char android_session_next[PATH_MAX_LENGTH * 2 + 1280];
 static int64_t android_session_polled;
 
+/* Unlocks waiting for the runloop, which enters Java on the OS stack */
+struct android_achievement_report
+{
+   int64_t time_ms;
+   unsigned game_id;
+   unsigned id;
+   unsigned points;
+   bool hardcore;
+   char badge[16];
+   char title[256];
+   char description[256];
+};
+static struct android_achievement_report android_achievement_reports[8];
+static unsigned android_achievement_report_count;
+
 #ifdef HAVE_SAF
 static struct retro_vfs_authorized_location *android_vfs_authorized_locations = NULL;
 static size_t android_vfs_authorized_locations_count = 0;
@@ -4307,6 +4322,9 @@ static void frontend_unix_init(void *data)
          "announceSession", "(Ljava/lang/String;Ljava/lang/String;"
          "Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z"
          "Ljava/lang/String;D)V");
+   GET_METHOD_ID(env, android_app->reportAchievement, class,
+         "reportAchievement", "(IILjava/lang/String;Ljava/lang/String;"
+         "Ljava/lang/String;IZJLjava/lang/String;)V");
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    GET_METHOD_ID(env, android_app->addSafeStartShortcut, class,
          "addSafeStartShortcut", "()V");
@@ -5311,6 +5329,63 @@ end:
 #endif
 
 #ifdef ANDROID
+void android_achievement_unlocked(unsigned game_id, unsigned id,
+      const char *title, const char *description, const char *badge,
+      unsigned points, bool hardcore, int64_t time_ms)
+{
+   struct android_achievement_report *r;
+   if (android_achievement_report_count
+         >= ARRAY_SIZE(android_achievement_reports))
+      return;
+   r              = &android_achievement_reports[
+      android_achievement_report_count++];
+   r->time_ms     = time_ms;
+   r->game_id     = game_id;
+   r->id          = id;
+   r->points      = points;
+   r->hardcore    = hardcore;
+   strlcpy(r->badge, badge ? badge : "", sizeof(r->badge));
+   strlcpy(r->title, title ? title : "", sizeof(r->title));
+   strlcpy(r->description, description ? description : "",
+         sizeof(r->description));
+}
+
+static void android_achievements_flush(void)
+{
+   unsigned i;
+   JNIEnv *env;
+   const char *content;
+   jstring jcontent;
+
+   if (!android_achievement_report_count)
+      return;
+   if (     !g_android
+         || !g_android->reportAchievement
+         || !(env = jni_thread_getenv()))
+   {
+      android_achievement_report_count = 0;
+      return;
+   }
+   content  = path_get(RARCH_PATH_CONTENT);
+   jcontent = (*env)->NewStringUTF(env, content ? content : "");
+   for (i = 0; i < android_achievement_report_count; i++)
+   {
+      struct android_achievement_report *r = &android_achievement_reports[i];
+      jstring jtitle = (*env)->NewStringUTF(env, r->title);
+      jstring jdesc  = (*env)->NewStringUTF(env, r->description);
+      jstring jbadge = (*env)->NewStringUTF(env, r->badge);
+      CALL_VOID_METHOD_PARAM(env, g_android->activity->clazz,
+            g_android->reportAchievement, (jint)r->game_id, (jint)r->id,
+            jtitle, jdesc, jbadge, (jint)r->points, (jboolean)r->hardcore,
+            (jlong)r->time_ms, jcontent);
+      (*env)->DeleteLocalRef(env, jtitle);
+      (*env)->DeleteLocalRef(env, jdesc);
+      (*env)->DeleteLocalRef(env, jbadge);
+   }
+   (*env)->DeleteLocalRef(env, jcontent);
+   android_achievement_report_count = 0;
+}
+
 /* Tells Retroid Tools what runs and which buttons work its hotkeys
  * (SESSIONS.md there), on change and at most every 100 ms; the
  * hotkeys are described again when the binds changed, but not while
@@ -5329,6 +5404,7 @@ void android_session_poll(int64_t now_us)
    runloop_state_t *runloop_st   = runloop_state_get_ptr();
    bool idle                     = retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL);
 
+   android_achievements_flush();
    if (!g_android || !g_android->announceSession)
       return;
    if (     android_session_polled

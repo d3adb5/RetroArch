@@ -18,8 +18,12 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <!-- Retroid Tools' session record: the game and its hotkeys' buttons -->
     <uses-permission android:name="local.retroid.tools.permission.SESSIONS" />
+    <!-- Cocoon Imago's unlock reports (retroid-client CAPABILITIES.md); declared by both, signed alike -->
+    <permission android:name="net.d3adb5.cocoon.permission.ACHIEVEMENTS" android:protectionLevel="signature" />
+    <uses-permission android:name="net.d3adb5.cocoon.permission.ACHIEVEMENTS" />
     <queries>
         <package android:name="local.retroid.tools" />
+        <provider android:authorities="net.d3adb5.cocoon.achievements" />
     </queries>
     <application
 	android:allowNativeHeapPointerTagging="false"
@@ -36,7 +40,7 @@
         android:enableOnBackInvokedCallback="false"
         tools:ignore="UnusedAttribute">
         <meta-data android:name="local.retroid.tools.sessions" android:value="emulator" />
-        <meta-data android:name="local.retroid.capabilities" android:value="sessions:1 netplay:2" />
+        <meta-data android:name="local.retroid.capabilities" android:value="sessions:1 netplay:2 achievements:1" />
         <activity android:name="com.retroarch.browser.retroactivity.RetroActivityFuture" android:exported="true" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|density|colorMode|layoutDirection" android:theme="@android:style/Theme.NoTitleBar.Fullscreen" android:launchMode="singleInstance">
             <meta-data android:name="android.app.lib_name" android:value="retroarch-activity" />
             <meta-data android:name="android.app.func_name" android:value="ANativeActivity_onCreate" />

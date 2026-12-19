@@ -87,6 +87,10 @@
 #include "../deps/rcheevos/include/rc_hash.h"
 #include "../deps/rcheevos/src/rc_libretro.h"
 
+#ifdef ANDROID
+#include "../frontend/drivers/platform_unix.h"
+#endif
+
 /* Define this macro to prevent cheevos from being deactivated when they trigger. */
 #undef CHEEVOS_DONT_DEACTIVATE
 
@@ -413,6 +417,19 @@ static void rcheevos_award_achievement(const rc_client_achievement_t* cheevo)
 
    if (!cheevo)
       return;
+
+#ifdef ANDROID
+   if (cheevo->category == RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE)
+   {
+      const rc_client_game_t *game =
+         rc_client_get_game_info(rcheevos_locals.client);
+      android_achievement_unlocked(game ? game->id : 0, cheevo->id,
+            cheevo->title, cheevo->description, cheevo->badge_name,
+            cheevo->points,
+            rc_client_get_hardcore_enabled(rcheevos_locals.client) != 0,
+            (int64_t)cheevo->unlock_time * 1000);
+   }
+#endif
 
    /* Show the on screen message. */
    if (settings->bools.cheevos_visibility_unlock)

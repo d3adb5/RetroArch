@@ -357,6 +357,7 @@ struct android_app
    jmethodID moveToDisplay;
    jmethodID setBlankDisplays;
    jmethodID announceSession;
+   jmethodID reportAchievement;
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    jmethodID addSafeStartShortcut;
 #endif
@@ -536,6 +537,12 @@ void android_input_flush_pending_haptics(void);
 /* Tells Retroid Tools of a change to what runs or to the buttons of the
  * hotkeys. Called from the runloop, which enters Java on the OS stack. */
 void android_session_poll(int64_t now_us);
+
+/* Queues an achievement unlock for Cocoon Imago; sent by the next
+ * android_session_poll. Main thread only (rcheevos' frame). */
+void android_achievement_unlocked(unsigned game_id, unsigned id,
+      const char *title, const char *description, const char *badge,
+      unsigned points, bool hardcore, int64_t time_ms);
 
 /* App thread: the input reader, started before the first command is
  * read and stopped at teardown. False if it could not be started. */

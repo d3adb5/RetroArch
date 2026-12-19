@@ -107,6 +107,8 @@ public class RetroActivityCommon extends NativeActivity
   public int screenOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
   /* Retroid Tools' session record; made at the first announcement. */
   private RetroSessions mSessions;
+  /* Cocoon Imago's unlock reports; made at the first unlock. */
+  private RetroAchievementReports mAchievements;
 
   /* USB HID rumble: action string for the runtime permission broadcast. */
   private static final String ACTION_USB_PERMISSION = "com.retroarch.USB_PERMISSION";
@@ -1144,6 +1146,17 @@ public class RetroActivityCommon extends NativeActivity
     if (mSessions == null)
       mSessions = new RetroSessions(this);
     mSessions.set(state, core, corename, content, hotkeys, menu, netplay, fps);
+  }
+
+  /* Called by the runloop for each achievement unlocked. */
+  public void reportAchievement(int gameId, int id, String title,
+      String description, String badge, int points, boolean hardcore,
+      long timeMs, String content)
+  {
+    if (mAchievements == null)
+      mAchievements = new RetroAchievementReports(this);
+    mAchievements.unlocked(gameId, id, title, description, badge, points,
+        hardcore, timeMs, content);
   }
 
   public int getVolumeCount()
