@@ -48,6 +48,9 @@ final class RetroSessions
   private long seq;
   private IBinder tools;
   private boolean listening;
+  /* The protocol version Retroid Tools answered with (0: not yet);
+   * SESSIONS.md asks for it before sending any later version's key. */
+  private int toolsVersion;
 
   private final IBinder.DeathRecipient toolsDied = new IBinder.DeathRecipient() {
     @Override
@@ -169,6 +172,8 @@ final class RetroSessions
       return;
     try {
       Bundle reply = client.call(method, ID, call);
+      if (reply != null)
+        toolsVersion = reply.getInt("version", toolsVersion);
       if (reply != null && !reply.getBoolean("ok"))
         Log.w(TAG, method + " refused: " + reply.getString("error"));
       watch(reply == null ? null : reply.getBinder("token"));
