@@ -70,6 +70,7 @@
 #include "../../gfx/video_driver.h"
 #ifdef HAVE_NETWORKING
 #include "../../network/netplay/netplay.h"
+#include "../../network/netplay/netplay_own_password.h"
 #endif
 #endif
 
@@ -3372,6 +3373,7 @@ static void frontend_unix_get_env(int *argc,
       static char netplay_port[8];
       static char netplay_nick[NAME_MAX_LENGTH];
       char host[8];
+      bool own_password = false;
 
       if (   args
           && frontend_android_get_extra(env, android_app, obj,
@@ -3395,14 +3397,27 @@ static void frontend_unix_get_env(int *argc,
           && frontend_android_get_extra(env, android_app, obj,
              "NETPLAY_NICK", netplay_nick, sizeof(netplay_nick)))
          args->netplay_nick = netplay_nick;
+      /* NETPLAY_OWN_PASSWORD: that join answers a host's password
+       * request with the one set here */
+      own_password =
+            args
+         && args->netplay_connect
+         && !(args->flags & RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST)
+         && frontend_android_get_extra(env, android_app, obj,
+            "NETPLAY_OWN_PASSWORD", host, sizeof(host))
+         && !string_is_equal(host, "false");
+#ifdef HAVE_NETWORKING
+      netplay_own_password_launch(own_password);
+#endif
       if (args && ((args->flags & RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST)
                || args->netplay_connect))
          __android_log_print(ANDROID_LOG_INFO,
-            "RetroArch", "[ENV] Netplay: %s%s.\n",
+            "RetroArch", "[ENV] Netplay: %s%s%s.\n",
             (args->flags & RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST)
             ? "host" : "join ",
             (args->flags & RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST)
-            ? "" : args->netplay_connect);
+            ? "" : args->netplay_connect,
+            own_password ? ", answering with the password set here" : "");
    }
 
    /* Internal Storage */

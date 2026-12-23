@@ -94,6 +94,7 @@
 #endif
 
 #include "netplay_private.h"
+#include "netplay_own_password.h"
 
 #ifdef TCP_NODELAY
 #define SET_TCP_NODELAY(fd) \
@@ -1376,25 +1377,22 @@ bool netplay_handshake_init(netplay_t *netplay,
    {
       const char *password = NULL;
 
-      /* If a password is demanded, the one set for hosting answers;
-       * without one, ask for it */
-      if ((connection->salt = ntohl(header[3])))
+      /* If a password is demanded, ask for it, unless this join
+       * answers with ours */
+      if (     (connection->salt = ntohl(header[3]))
+            && !(password = netplay_own_password_answer(
+                  config_get_ptr()->paths.netplay_password)))
       {
-         password = config_get_ptr()->paths.netplay_password;
-         if (!*password)
-         {
 #ifdef HAVE_MENU
-            menu_input_ctx_line_t line = {0};
-            retroarch_menu_running();
-            line.label         = msg_hash_to_str(MSG_NETPLAY_ENTER_PASSWORD);
-            line.label_setting = "no_setting";
-            line.text_type     = MENU_INPUT_DIALOG_KB_TYPE_PASSWORD;
-            line.cb            = handshake_password;
-            if (!menu_input_dialog_start(&line))
-               return false;
+         menu_input_ctx_line_t line = {0};
+         retroarch_menu_running();
+         line.label         = msg_hash_to_str(MSG_NETPLAY_ENTER_PASSWORD);
+         line.label_setting = "no_setting";
+         line.text_type     = MENU_INPUT_DIALOG_KB_TYPE_PASSWORD;
+         line.cb            = handshake_password;
+         if (!menu_input_dialog_start(&line))
+            return false;
 #endif
-            password = NULL;
-         }
       }
 
       if (!netplay_handshake_nick(netplay, connection))
@@ -1863,6 +1861,7 @@ static bool netplay_handshake_pre_info(netplay_t *netplay,
          RARCH_ERR("[Netplay] %s\n", _msg);
          runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, false, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         netplay_own_password_refused();
          return false;
       }
    }
@@ -1872,6 +1871,7 @@ static bool netplay_handshake_pre_info(netplay_t *netplay,
       RARCH_ERR("[Netplay] Failed to receive netplay info.\n");
       return false;
    }
+   netplay_own_password_accepted();
 
    if ((netplay->flags & NETPLAY_FLAG_IS_SERVER))
    {
@@ -10747,6 +10747,7 @@ bool init_netplay(const char *server, unsigned port, const char *mitm_session)
          port         = net_st->server_port_deferred;
          mitm_session = net_st->server_session_deferred;
       }
+      netplay_own_password_join(server, port, mitm_session);
    }
 
    net_st->flags &= ~NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED;
