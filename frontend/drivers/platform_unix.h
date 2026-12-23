@@ -517,10 +517,6 @@ extern JNIEnv *jni_thread_getenv(void);
  * silently reverts on the next resume. */
 void android_display_server_reapply_mode(void);
 
-/* DisplayMetrics.densityDpi, the user's display size included; 0 when it
- * cannot be read. Main thread. */
-int android_display_density_dpi(void);
-
 /* Performs the background save of SRAM, core options and config requested
  * by APP_CMD_PAUSE/APP_CMD_STOP, if one is outstanding, then acknowledges
  * the command. Called from the runloop, which is the nearest point outside

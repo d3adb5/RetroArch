@@ -1551,8 +1551,6 @@ static void gfx_widgets_layout(
       bool is_threaded, const char *dir_assets, char *font_path)
 {
    size_t i;
-   /* A style keeps the fonts' sizes: the widget scale alone sets them */
-   float msg_queue_font_size     = MSG_QUEUE_FONT_SIZE;
 
    if (retro_atomic_load_acquire_int(&widget_style_ready))
    {
@@ -1591,7 +1589,7 @@ static void gfx_widgets_layout(
       }
       gfx_widgets_font_init(p_disp, p_dispwidget,
             &p_dispwidget->gfx_widget_fonts.msg_queue,
-            is_threaded, font_file, msg_queue_font_size);
+            is_threaded, font_file, MSG_QUEUE_FONT_SIZE);
 
       /* Only the message-queue font follows the language; the regular
        * and bold ones are always the ozone faces. Marking it lets a
@@ -1612,7 +1610,7 @@ static void gfx_widgets_layout(
             is_threaded, font_path, BASE_FONT_SIZE);
       gfx_widgets_font_init(p_disp, p_dispwidget,
             &p_dispwidget->gfx_widget_fonts.msg_queue,
-            is_threaded, font_path, msg_queue_font_size);
+            is_threaded, font_path, MSG_QUEUE_FONT_SIZE);
    }
 
    /* Calculate dimensions */
