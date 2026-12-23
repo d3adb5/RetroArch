@@ -10833,6 +10833,7 @@ failure:
                     | NET_DRIVER_ST_FLAG_NETPLAY_IS_CLIENT
                     | NET_DRIVER_ST_FLAG_NETPLAY_CLIENT_DEFERRED);
    deinit_netplay();
+   netplay_own_password_failed();
 
    {
       const char *_msg = msg_hash_to_str(MSG_NETPLAY_FAILED);

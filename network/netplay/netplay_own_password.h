@@ -37,6 +37,9 @@ void netplay_own_password_launch(bool asked);
 void netplay_own_password_join(const char *server, unsigned port,
       const char *mitm_session);
 
+/* Netplay did not start: a launch's word does not pass to a later join. */
+void netplay_own_password_failed(void);
+
 /* The host asks for a password: @own when this join answers with it,
  * NULL when the user is to be asked. */
 const char *netplay_own_password_answer(const char *own);

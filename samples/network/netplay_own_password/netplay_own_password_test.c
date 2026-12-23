@@ -132,6 +132,24 @@ static void test_open_room_uses_it_up(void)
    CHECK(netplay_own_password_answer("secret") == NULL);
 }
 
+/* Netplay that fails before its join is told of: the next join asks */
+static void test_failed_start_uses_it_up(void)
+{
+   static char on[] = "RETROARCH_NETPLAY_OWN_PASSWORD=1";
+
+   test_reset(true);
+   netplay_own_password_launch(true);
+   netplay_own_password_failed();
+   netplay_own_password_join("203.0.113.9", 55435, NULL);
+   CHECK(netplay_own_password_answer("secret") == NULL);
+
+   test_reset(false);
+   putenv(on);
+   netplay_own_password_failed();
+   netplay_own_password_join("203.0.113.9", 55435, NULL);
+   CHECK(netplay_own_password_answer("secret") == NULL);
+}
+
 static void test_nothing_set(void)
 {
    test_reset(true);
@@ -227,6 +245,7 @@ int main(void)
    test_launch_join_answers();
    test_not_asked();
    test_open_room_uses_it_up();
+   test_failed_start_uses_it_up();
    test_nothing_set();
    test_refused_rejoins_once();
    test_rejoin_leaves_another_session();

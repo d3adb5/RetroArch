@@ -82,6 +82,16 @@ void netplay_own_password_join(const char *server, unsigned port,
          sizeof(st->session));
 }
 
+void netplay_own_password_failed(void)
+{
+   struct netplay_own_password *st = &netplay_own_password_st;
+
+   /* It may have failed before the join was told of */
+   st->launch_known = true;
+   if (st->state != NETPLAY_OWN_PASSWORD_REJOIN)
+      st->state     = NETPLAY_OWN_PASSWORD_NONE;
+}
+
 const char *netplay_own_password_answer(const char *own)
 {
    struct netplay_own_password *st = &netplay_own_password_st;
