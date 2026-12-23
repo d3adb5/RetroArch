@@ -7480,6 +7480,62 @@ static void lane_bundle_version_kept(void)
       fprintf(stderr, "[pass] bundle-version-kept lane\n");
 }
 
+/* A launcher that passes no command line (Android's intent) asks for
+ * netplay through the wrap arguments: they reach the parse as options,
+ * ahead of the content's own. */
+void menu_content_environment_get(int *argc, char *argv[],
+      void *args, void *params_data);
+
+static void launch_netplay_environ(int *argc, char *argv[],
+      void *args, void *params_data)
+{
+   struct rarch_main_wrap *wrap_args = (struct rarch_main_wrap*)params_data;
+   menu_content_environment_get(argc, argv, args, params_data);
+   wrap_args->netplay_port = "55123";
+   wrap_args->netplay_nick = "launch-nick";
+}
+
+static void lane_launch_netplay_args(void)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned port        = settings->uints.netplay_port;
+   unsigned had         = failures;
+   content_ctx_info_t info;
+   char username[sizeof(settings->paths.username)];
+   char game[600];
+   FILE *f;
+
+   strlcpy(username, settings->paths.username, sizeof(username));
+   snprintf(game, sizeof(game), "%s/launch_netplay.bin", harness_dir);
+   if ((f = fopen(game, "wb")))
+   {
+      fputs("harness content", f);
+      fclose(f);
+   }
+   memset(&info, 0, sizeof(info));
+   info.environ_get = launch_netplay_environ;
+   open_menu();
+   CHECK(task_push_load_content_with_new_core_from_menu(core_path, game,
+            &info, CORE_TYPE_PLAIN, NULL, NULL),
+         "the launch with netplay arguments was not started");
+   pump(LOAD_FRAMES * 4);
+   CHECK(core_is_up(), "the launch with netplay arguments did not go through");
+   CHECK(string_is_equal(settings->paths.username, "launch-nick"),
+         "the launch's nick did not reach the parse: \"%s\"",
+         settings->paths.username);
+#ifdef HAVE_NETWORKING
+   CHECK(settings->uints.netplay_port == 55123,
+         "the launch's port did not reach the parse: %u",
+         settings->uints.netplay_port);
+   retroarch_override_setting_unset(RARCH_OVERRIDE_SETTING_NETPLAY_IP_PORT, NULL);
+#endif
+   configuration_set_uint(settings, settings->uints.netplay_port, port);
+   configuration_set_string(settings, settings->paths.username, username);
+   remove(game);
+   if (failures == had)
+      fprintf(stderr, "[pass] launch-netplay-args lane\n");
+}
+
 /* A library that opens but is not a core - it lacks retro_init - is
  * found out only once the load has committed and the old session is
  * gone.  The load falls back to the dummy core: drivers come back, the
@@ -8521,6 +8577,7 @@ int main(int argc, char *argv[])
    lane_not_a_core();
    lane_suspend_overrides_quiet();
    lane_bundle_version_kept();
+   lane_launch_netplay_args();
    lane_hw_request();
    lane_queue_survives();
    lane_close_content();
