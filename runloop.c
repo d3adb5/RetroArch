@@ -65,7 +65,6 @@
 #include <string/stdstring.h>
 #include <dynamic/dylib.h>
 #include <file/config_file.h>
-#include <lists/string_list.h>
 #include <memalign.h>
 #include <retro_math.h>
 #include <retro_timers.h>
@@ -168,6 +167,7 @@ bool android_get_vfs_authorized_locations(
 #include "gfx/gfx_display.h"
 #include "gfx/gfx_thumbnail.h"
 #include "gfx/video_filter.h"
+#include "gfx/video_screen_images.h"
 
 #include "input/input_osk.h"
 
@@ -409,7 +409,7 @@ static void runloop_game_ai_think_cb(void *userdata,
 
 #define SYMBOL_DUMMY(x) inst->x = libretro_dummy_##x
 
-#ifdef HAVE_FFMPEG
+#ifdef HAVE_FFMPEG_CORE
 #define SYMBOL_FFMPEG(x) inst->x = libretro_ffmpeg_##x
 #endif
 
@@ -478,7 +478,6 @@ static unsigned runloop_mmap_generation;
 struct runloop_deferred_msg
 {
    mpsc_stack_node_t link; /* first: the stack's, from push to drain */
-   char *msg;
    char *title;
    size_t len;
    unsigned prio;
@@ -494,7 +493,50 @@ struct runloop_deferred_msg
    bool core_status;
 };
 
+static void runloop_core_status_copy(runloop_core_status_msg_t *status,
+      const char *text)
+{
+   size_t len = strlcpy(status->str, text, sizeof(status->str));
+   status->len = (uint8_t)(len < sizeof(status->str)
+         ? len : sizeof(status->str) - 1);
+}
+
 #ifdef HAVE_THREADS
+/* Worker buffers may be gone by the next frame. Keep both strings
+ * with the node so draining or discarding it takes one free. */
+static void runloop_defer_msg(runloop_state_t *runloop_st,
+      const char *msg, size_t len, unsigned prio, unsigned duration,
+      bool flush, const char *title, enum message_queue_icon icon,
+      enum message_queue_category category, bool core_status)
+{
+   struct runloop_deferred_msg *node;
+   size_t msg_size   = strlen(msg) + 1;
+   size_t title_size = title ? strlen(title) + 1 : 0;
+
+   if (msg_size > SIZE_MAX - sizeof(*node) ||
+       title_size > SIZE_MAX - sizeof(*node) - msg_size)
+      return;
+
+   node = (struct runloop_deferred_msg*)
+         malloc(sizeof(*node) + msg_size + title_size);
+   if (!node)
+      return;
+
+   memcpy(node + 1, msg, msg_size);
+   node->title = title ? (char*)(node + 1) + msg_size : NULL;
+   if (title)
+      memcpy(node->title, title, title_size);
+
+   node->core_status = core_status;
+   node->len         = len;
+   node->prio        = prio;
+   node->duration    = duration;
+   node->icon        = icon;
+   node->category    = category;
+   node->flush       = flush;
+   mpsc_stack_push(&runloop_st->msg_queue_deferred, &node->link);
+}
+
 /* True when the caller is not the thread the message queue belongs
  * to; such a caller hands its message to the deferral stack and the
  * main thread replays it at the top of the next iterate. */
@@ -2476,6 +2518,13 @@ bool runloop_set_system_av_info(const struct retro_system_av_info *info)
 #endif
             && video_st->pix_fmt == video_st->max_geometry_format)
          max_size_fits = true;
+      /* A Vulkan core draws into images of its own; the driver sizes
+       * nothing after its maximum. */
+      else if (max_size_changed
+            && info->geometry.max_width && info->geometry.max_height
+            && retro_atomic_load_acquire_int(&video_st->hw_context_type)
+               == RETRO_HW_CONTEXT_VULKAN)
+         max_size_fits = true;
 
       /* Refresh rate switch for regular displays */
       if (fps_changed && video_display_server_has_resolution_list())
@@ -2575,6 +2624,17 @@ bool runloop_set_system_av_info(const struct retro_system_av_info *info)
    }
    return false;
 }
+
+#ifndef HAVE_MICROPHONE
+/* The microphone interface's version 2 get_mic_status, in a build
+ * without microphone support */
+static enum retro_capture_status RETRO_CALLCONV runloop_mic_status_none(
+      const retro_microphone_t *microphone)
+{
+   (void)microphone;
+   return RETRO_CAPTURE_STATUS_NO_DEVICE;
+}
+#endif
 
 bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 {
@@ -3067,22 +3127,10 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 #ifdef HAVE_THREADS
                   if (runloop_msg_queue_off_main(runloop_st))
                   {
-                     struct runloop_deferred_msg *node =
-                           (struct runloop_deferred_msg *)
-                           malloc(sizeof(*node));
-                     if (!node)
-                        break;
-                     node->core_status = true;
-                     node->msg      = msg->msg ? strdup(msg->msg) : NULL;
-                     node->title    = NULL;
-                     node->len      = 0;
-                     node->prio     = msg->priority;
-                     node->duration = msg->duration;
-                     node->icon     = MESSAGE_QUEUE_ICON_DEFAULT;
-                     node->category = MESSAGE_QUEUE_CATEGORY_INFO;
-                     node->flush    = false;
-                     mpsc_stack_push(&runloop_st->msg_queue_deferred,
-                           &node->link);
+                     runloop_defer_msg(runloop_st, msg->msg ? msg->msg : "",
+                           0, msg->priority, msg->duration, false, NULL,
+                           MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO,
+                           true);
                      break;
                   }
 #endif
@@ -3090,13 +3138,12 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                   /* If a message is already set, only overwrite
                    * it if the new message has the same or higher
                    * priority */
-                  if (   !runloop_st->core_status_msg.set
+                  if (   !runloop_st->core_status_msg.len
                       || (runloop_st->core_status_msg.priority <= msg->priority))
                   {
                      if (msg->msg && *msg->msg)
                      {
-                        strlcpy(runloop_st->core_status_msg.str, msg->msg,
-                              sizeof(runloop_st->core_status_msg.str));
+                        runloop_core_status_copy(&runloop_st->core_status_msg, msg->msg);
 
                         /* Stored so the guard above bites: a status
                          * holds its priority for its lifetime, and
@@ -3106,7 +3153,6 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                          * again. */
                         runloop_st->core_status_msg.priority = msg->priority;
                         runloop_st->core_status_msg.duration = (float)msg->duration;
-                        runloop_st->core_status_msg.set      = true;
                      }
                      else
                      {
@@ -3115,7 +3161,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                         runloop_st->core_status_msg.str[0] = '\0';
                         runloop_st->core_status_msg.priority = 0;
                         runloop_st->core_status_msg.duration = 0.0f;
-                        runloop_st->core_status_msg.set      = false;
+                        runloop_st->core_status_msg.len      = 0;
                      }
                   }
                   break;
@@ -3904,6 +3950,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          RARCH_LOG("[Environ] GET_CAMERA_INTERFACE.\n");
          cb->start                        = driver_camera_start;
          cb->stop                         = driver_camera_stop;
+         camera_st->v2                    = false;
 
          /* The planar callback sits past the end of the struct an
           * older core allocated; its caps bit says the field exists */
@@ -3913,6 +3960,40 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             (cb->caps & (UINT64_C(1) << RETRO_CAMERA_BUFFER_PLANAR))
             ? cb->frame_planar : NULL;
          camera_st->active                = (cb->caps != 0);
+         break;
+      }
+
+      case RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE_V2:
+      {
+         struct retro_camera_callback_v2 *cb =
+            (struct retro_camera_callback_v2*)data;
+         camera_driver_state_t *camera_st = camera_state_get_ptr();
+
+         /* Frames go to instance 0's callbacks */
+         if (slot != CORE_INSTANCE_MAIN_SLOT || !cb
+               || cb->interface_version < 2)
+            return false;
+
+         RARCH_LOG("[Environ] GET_CAMERA_INTERFACE_V2.\n");
+         cb->interface_version            = 2;
+         cb->start                        = driver_camera_start;
+         cb->stop                         = driver_camera_stop;
+         cb->get_status                   = camera_driver_get_status;
+         cb->get_frame_info               = camera_driver_get_frame_info;
+
+         memset(&camera_st->cb, 0, sizeof(camera_st->cb));
+         camera_st->cb.caps                  = cb->caps;
+         camera_st->cb.width                 = cb->width;
+         camera_st->cb.height                = cb->height;
+         camera_st->cb.start                 = driver_camera_start;
+         camera_st->cb.stop                  = driver_camera_stop;
+         camera_st->cb.frame_raw_framebuffer = cb->frame_raw_framebuffer;
+         camera_st->cb.frame_opengl_texture  = cb->frame_opengl_texture;
+         camera_st->cb.frame_planar          = cb->frame_planar;
+         camera_st->cb.initialized           = cb->initialized;
+         camera_st->cb.deinitialized         = cb->deinitialized;
+         camera_st->v2                       = true;
+         camera_st->active                   = (cb->caps != 0);
          break;
       }
 
@@ -4153,7 +4234,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                sys_info->mmaps.num_descriptors = 0;
                if (count)
                {
-                  if (count > (size_t)-1 / sizeof(*descriptors))
+                  if ((size_t)count > (size_t)-1 / sizeof(*descriptors))
                      return false;
                   if (!(descriptors = (struct retro_memory_descriptor*)
                            malloc(count * sizeof(*descriptors))))
@@ -4954,6 +5035,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             struct retro_microphone_interface* microphone = (struct retro_microphone_interface *)data;
             microphone_driver_state_t *mic_st             = microphone_state_get_ptr();
             const microphone_driver_t *driver             = mic_st->driver;
+            unsigned version;
 
             RARCH_LOG("[Environ] GET_MICROPHONE_INTERFACE.\n");
 
@@ -4961,17 +5043,35 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                return false;
             /* User didn't provide a pointer for a response, what can we do? */
 
-            if (microphone->interface_version != RETRO_MICROPHONE_INTERFACE_VERSION)
+            version = microphone->interface_version;
+            if (     version != RETRO_MICROPHONE_INTERFACE_VERSION
+                  && version != RETRO_MICROPHONE_INTERFACE_VERSION_2)
             {
-               RARCH_ERR("[Environ] Core requested unexpected microphone interface version %u, only %u is available.\n",
-                  microphone->interface_version,
-                  RETRO_MICROPHONE_INTERFACE_VERSION);
+               RARCH_ERR("[Environ] Core requested unexpected microphone interface version %u, only %u and %u are available.\n",
+                  version,
+                  RETRO_MICROPHONE_INTERFACE_VERSION,
+                  RETRO_MICROPHONE_INTERFACE_VERSION_2);
 
                return false;
             }
 
-            /* Initialize the interface... */
-            memset(microphone, 0, sizeof(*microphone));
+            /* Initialize the interface... no further than the version
+             * asked for reaches: a version 1 core's struct ends at
+             * read_mic. */
+            memset(microphone, 0,
+                  (version >= RETRO_MICROPHONE_INTERFACE_VERSION_2)
+                  ? sizeof(*microphone)
+                  : offsetof(struct retro_microphone_interface, get_mic_status));
+
+            /* Version 2 answers even when it will not capture, with the
+             * reason in get_mic_status and the rest left NULL. */
+            if (version >= RETRO_MICROPHONE_INTERFACE_VERSION_2)
+            {
+               microphone->interface_version = RETRO_MICROPHONE_INTERFACE_VERSION_2;
+               microphone->get_mic_status    = microphone_driver_get_mic_status;
+               if (microphone_driver_get_mic_status(NULL) != RETRO_CAPTURE_STATUS_STOPPED)
+                  break;
+            }
 
             /* If the null driver is active... */
             if (driver == &microphone_null)
@@ -4997,7 +5097,8 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                return false;
             }
 
-            microphone->interface_version = RETRO_MICROPHONE_INTERFACE_VERSION;
+            if (version < RETRO_MICROPHONE_INTERFACE_VERSION_2)
+               microphone->interface_version = RETRO_MICROPHONE_INTERFACE_VERSION;
             microphone->open_mic          = microphone_driver_open_mic;
             microphone->close_mic         = microphone_driver_close_mic;
             microphone->get_params        = microphone_driver_get_effective_params;
@@ -5009,6 +5110,15 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          {
             struct retro_microphone_interface* microphone = (struct retro_microphone_interface *)data;
             RARCH_LOG("[Environ] GET_MICROPHONE_INTERFACE.\n");
+
+            /* Version 2 says why: this build has no microphone support */
+            if (microphone && microphone->interface_version == RETRO_MICROPHONE_INTERFACE_VERSION_2)
+            {
+               memset(microphone, 0, sizeof(*microphone));
+               microphone->interface_version = RETRO_MICROPHONE_INTERFACE_VERSION_2;
+               microphone->get_mic_status    = runloop_mic_status_none;
+               break;
+            }
 
             if (microphone)
                microphone->interface_version = 0;
@@ -5148,7 +5258,20 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          if (!data)
             return false;
          *(unsigned*)data = video_driver_views_status();
+         /* A session takes each console's views alone */
+         if (core_session_pending() >= 2)
+            *(unsigned*)data &= RETRO_VIDEO_VIEWS_STATUS_PRESENTS
+                  | RETRO_VIDEO_VIEWS_STATUS_STEREO
+                  | RETRO_VIDEO_VIEWS_STATUS_HMD;
          break;
+
+      case RETRO_ENVIRONMENT_GET_VIDEO_SCREEN_BUFFER:
+         /* A session's consoles would share one store */
+         if (!data || core_session_pending() >= 2)
+            return false;
+         return video_screen_images_lend(
+               (struct retro_video_screen_buffer*)data,
+               video_driver_views_status());
 
       case RETRO_ENVIRONMENT_GET_JIT_CAPABLE:
          {
@@ -5841,7 +5964,7 @@ bool runloop_init_libretro_symbols(
          CORE_SYMBOLS(SYMBOL_DUMMY);
          break;
       case CORE_TYPE_FFMPEG:
-#ifdef HAVE_FFMPEG
+#ifdef HAVE_FFMPEG_CORE
          CORE_SYMBOLS(SYMBOL_FFMPEG);
 #endif
          break;
@@ -6072,6 +6195,9 @@ static void uninit_libretro_symbols(
    audio_st->callback.set_state             = NULL;
    runloop_state_free(runloop_st);
    camera_st->active                        = false;
+   camera_st->v2                            = false;
+   camera_st->init_failed                   = false;
+   camera_st->frame_sequence                = 0;
    loc_st->active                           = false;
 
    /* Core has finished utilising the input driver;
@@ -6430,7 +6556,14 @@ void runloop_event_deinit_core(void)
    }
 
    video_driver_cached_frame_retire();
+#ifdef HAVE_CONFIGFILE
+   config_save_video_screen_prefs(video_st->screen_prefs.library_name,
+         &video_st->screen_prefs, &video_st->screen_shaders);
+#endif
+   memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+   /* After the prefs: the rows it publishes have the global values */
    video_driver_clear_views();
+   video_screen_shaders_unload(&video_st->screen_shaders);
    /* The next content gets its own headset notice. */
    video_st->headset_notice_hz = 0;
 
@@ -6524,6 +6657,8 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
    if (!sys_info || subsystem_path_empty)
       return false;
 
+   path_init_savefile_new();
+
    /* For subsystems, we know exactly which RAM types are supported. */
    /* We'll handle this error gracefully later. */
    if ((info = libretro_find_subsystem_info(
@@ -6531,8 +6666,11 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
          sys_info->subsystem.size,
          path_get(RARCH_PATH_SUBSYSTEM))))
    {
+      /* No list when a subsystem was asked for with no content
+       * (--subsystem with no files): the content load then says the
+       * files are missing, rather than this reading through NULL */
       unsigned num_content = MIN(info->num_roms,
-            subsystem_path_empty
+            (subsystem_path_empty || !runloop_st->subsystem_fullpaths)
             ? 0
             : (unsigned)runloop_st->subsystem_fullpaths->size);
 
@@ -6541,7 +6679,6 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
          for (j = 0; j < info->roms[i].num_memory; j++)
          {
             char ext[32];
-            union string_list_elem_attr attr;
             char savename[NAME_MAX_LENGTH];
             char path[PATH_MAX_LENGTH];
             size_t _len = 0;
@@ -6552,7 +6689,7 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
             ext[++_len]  = '\0';
             strlcpy(ext + _len, mem->extension, sizeof(ext) - _len);
             fill_pathname(savename,
-                  runloop_st->subsystem_fullpaths->elems[i].data, "",
+                  subsystem_path_at(runloop_st->subsystem_fullpaths, i), "",
                   sizeof(savename));
 
             if (path_is_directory(savefile_dir))
@@ -6569,9 +6706,7 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
                msg_hash_to_str(MSG_REDIRECTING_SAVEFILE_TO),
                path);
 
-            attr.i = mem->type;
-            string_list_append((struct string_list*)savefile_ptr_get(),
-                  path, attr);
+            savefile_add(path, mem->type);
          }
       }
    }
@@ -6602,7 +6737,6 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
 static void runloop_path_init_savefile_internal(runloop_state_t *runloop_st)
 {
    path_deinit_savefile();
-   path_init_savefile_new();
    if (!runloop_path_init_subsystem(runloop_st))
       path_init_savefile_rtc(runloop_st->name.savefile);
 }
@@ -7581,27 +7715,32 @@ bool runloop_event_init_core(
    if (!sys_info->info.library_version)
       sys_info->info.library_version = "v0";
 
-   _len = strlcpy(
-         video_st->title_buf,
-         msg_hash_to_str(MSG_PROGRAM),
-         sizeof(video_st->title_buf));
-
-   if (sys_info->info.library_name && *sys_info->info.library_name)
+   /* "<program> <core name> <core version>", cut at the buffer's end:
+    * strlcpy() returns what it was given, and a core's long name used
+    * as an index wrote past title_buf and then copied the version with
+    * a wrapped, unbounded size */
    {
-      video_st->title_buf[  _len] = ' ';
-      video_st->title_buf[++_len] = '\0';
-      _len += strlcpy(video_st->title_buf + _len,
-            sys_info->info.library_name,
-            sizeof(video_st->title_buf)   - _len);
-   }
+      int part;
+      const char *parts[2];
+      const size_t title_size = sizeof(video_st->title_buf);
 
-   if (sys_info->info.library_version && *sys_info->info.library_version)
-   {
-      video_st->title_buf[  _len] = ' ';
-      video_st->title_buf[++_len] = '\0';
-      strlcpy(video_st->title_buf        + _len,
-            sys_info->info.library_version,
-            sizeof(video_st->title_buf)  - _len);
+      parts[0] = sys_info->info.library_name;
+      parts[1] = sys_info->info.library_version;
+
+      if ((_len = strlcpy(video_st->title_buf,
+                  msg_hash_to_str(MSG_PROGRAM), title_size)) >= title_size)
+         _len = title_size - 1;
+
+      for (part = 0; part < 2; part++)
+      {
+         if (!parts[part] || !*parts[part] || _len + 3 > title_size)
+            continue;
+         video_st->title_buf[_len++] = ' ';
+         if ((_len += strlcpy(video_st->title_buf + _len, parts[part],
+                     title_size - _len)) >= title_size)
+            _len = title_size - 1;
+      }
+      video_st->title_buf_len = (uint8_t)_len;
    }
 
    if (!sys_info->info.valid_extensions)
@@ -7627,6 +7766,24 @@ bool runloop_event_init_core(
    if (auto_overrides_enable)
       config_load_override(&runloop_st->system);
 #endif
+
+   /* The core's own screen choices, over its overrides */
+   memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+   video_st->screen_prefs.core_loaded = (type != CORE_TYPE_DUMMY);
+   if (video_st->screen_prefs.core_loaded)
+   {
+      strlcpy(video_st->screen_prefs.library_name,
+            sys_info->info.library_name,
+            sizeof(video_st->screen_prefs.library_name));
+#ifdef HAVE_CONFIGFILE
+      if (config_load_video_screen_prefs(video_st->screen_prefs.library_name,
+               &video_st->screen_prefs, &video_st->screen_shaders))
+         video_screen_shaders_prepare(&video_st->screen_shaders,
+               video_st->screen_prefs.values, RETRO_VIDEO_SCREENS_MAX,
+               settings->paths.directory_video_shader);
+#endif
+   }
+   video_driver_views_refresh_hdr(video_st, settings);
 
    /* Cannot access these settings-related parameters
     * until *after* config overrides have been loaded */
@@ -7724,6 +7881,8 @@ bool runloop_event_init_core(
    if (!event_init_content(runloop_st, settings, input_st))
    {
       runloop_st->flags &= ~RUNLOOP_FLAG_CORE_RUNNING;
+      memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+      video_screen_shaders_unload(&video_st->screen_shaders);
       return false;
    }
 
@@ -7734,6 +7893,8 @@ bool runloop_event_init_core(
    if (!runloop_event_load_core(runloop_st, poll_type_behavior))
    {
       runloop_reset_auto_state_load(runloop_st);
+      memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+      video_screen_shaders_unload(&video_st->screen_shaders);
       return false;
    }
 
@@ -7847,7 +8008,7 @@ void runloop_pause_checks(void)
    video_st->frame_delay_pause      = true;
 }
 
-struct string_list *path_get_subsystem_list(void)
+struct subsystem_paths *path_get_subsystem_list(void)
 {
    runloop_state_t *runloop_st = &runloop_state;
    return runloop_st->subsystem_fullpaths;
@@ -8091,9 +8252,9 @@ bool core_options_remove_override(bool game_specific)
             continue;
 
          /* Set current config value from file entry */
-         for (j = 0; j < option->vals->size; j++)
+         for (j = 0; j < option->num_values; j++)
          {
-            if (string_is_equal(option->vals->elems[j].data, entry->value))
+            if (string_is_equal(option->vals[j].value, entry->value))
             {
                option->index = j;
                break;
@@ -8382,6 +8543,92 @@ void core_options_flush(void)
          MESSAGE_QUEUE_ICON_DEFAULT, category);
 }
 
+bool runloop_notices_init(struct runloop_notices *notices)
+{
+   unsigned i;
+   if (!notices->entries)
+      notices->entries = (struct runloop_notice*)malloc(
+            RUNLOOP_NOTICE_CAPACITY * sizeof(*notices->entries));
+   notices->count = 0;
+   for (i = 0; i < RUNLOOP_NOTICE_CAPACITY; i++)
+      notices->order[i] = (uint8_t)i;
+   return notices->entries != NULL;
+}
+
+void runloop_notices_deinit(struct runloop_notices *notices)
+{
+   free(notices->entries);
+   notices->entries = NULL;
+   notices->count = 0;
+}
+
+static void runloop_notice_push(struct runloop_notices *notices,
+      const char *msg, unsigned priority, unsigned duration, bool flush,
+      enum message_queue_category category)
+{
+   unsigned pos, parent;
+   uint8_t slot;
+   struct runloop_notice *notice;
+   if (flush)
+      notices->count = 0;
+   if (!notices->entries || notices->count == RUNLOOP_NOTICE_CAPACITY)
+      return;
+   pos = notices->count++;
+   slot = notices->order[pos];
+   notice = &notices->entries[slot];
+   notice->len = strlcpy(notice->msg, msg ? msg : "", sizeof(notice->msg));
+   if (notice->len >= sizeof(notice->msg))
+      notice->len = sizeof(notice->msg) - 1;
+   notice->priority = priority;
+   notice->duration = duration ? duration : 1;
+   notice->category = category;
+   while (pos)
+   {
+      parent = (pos - 1) / 2;
+      if (notices->entries[notices->order[parent]].priority >= priority)
+         break;
+      notices->order[pos] = notices->order[parent];
+      pos = parent;
+   }
+   notices->order[pos] = slot;
+}
+
+const struct runloop_notice *runloop_notice_take(struct runloop_notices *notices,
+      bool whole)
+{
+   unsigned pos = 0, child;
+   uint8_t front, last;
+   if (!notices->count)
+      return NULL;
+   front = notices->order[0];
+   if (!whole && notices->entries[front].duration > 1)
+   {
+      notices->entries[front].duration--;
+      return &notices->entries[front];
+   }
+   last = notices->order[--notices->count];
+   while ((child = 2 * pos + 1) < notices->count)
+   {
+      if (child + 1 < notices->count
+            && notices->entries[notices->order[child + 1]].priority
+             > notices->entries[notices->order[child]].priority)
+         child++;
+      if (notices->entries[last].priority >= notices->entries[notices->order[child]].priority)
+         break;
+      notices->order[pos] = notices->order[child];
+      pos = child;
+   }
+   notices->order[pos] = last;
+   notices->order[notices->count] = front;
+   return &notices->entries[front];
+}
+
+const char *runloop_notice_frame(struct runloop_notices *notices)
+{
+   const struct runloop_notice *notice = runloop_notice_take(notices, false);
+   return notice ? notice->msg : NULL;
+}
+
 void runloop_msg_queue_push(
       const char *msg,
       size_t len,
@@ -8411,20 +8658,8 @@ void runloop_msg_queue_push(
     * - the cadence the message queue shows things at anyway. */
    if (runloop_msg_queue_off_main(runloop_st))
    {
-      struct runloop_deferred_msg *node = (struct runloop_deferred_msg *)
-            malloc(sizeof(*node));
-      if (!node)
-         return;
-      node->core_status = false;
-      node->msg      = strdup(msg);
-      node->title    = title ? strdup(title) : NULL;
-      node->len      = len;
-      node->prio     = prio;
-      node->duration = duration;
-      node->icon     = icon;
-      node->category = category;
-      node->flush    = flush;
-      mpsc_stack_push(&runloop_st->msg_queue_deferred, &node->link);
+      runloop_defer_msg(runloop_st, msg, len, prio, duration,
+            flush, title, icon, category, false);
       return;
    }
 #endif
@@ -8452,36 +8687,14 @@ void runloop_msg_queue_push(
 #if defined(HAVE_GFX_WIDGETS)
    if (widgets_active)
    {
-      gfx_widgets_msg_queue_push(
-            NULL,
-            msg,
-            len,
-            roundf((float)duration / 60.0f * 1000.0f),
-            title,
-            icon,
-            category,
-            prio,
-            flush,
-#ifdef HAVE_MENU
-            (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE) ? true : false
-#else
-            false
-#endif
-            );
+      gfx_widgets_msg_queue_push(NULL, msg,
+            roundf((float)duration / 60.0f * 1000.0f), category);
       duration = duration * 60 / 1000;
    }
    else
 #endif
    {
-      if (flush)
-         msg_queue_clear(&runloop_st->msg_queue);
-
-      msg_queue_push(&runloop_st->msg_queue, msg,
-            prio, duration,
-            title, icon, category);
-
-      runloop_st->msg_queue_size = msg_queue_size(
-            &runloop_st->msg_queue);
+      runloop_notice_push(&runloop_st->notices, msg, prio, duration, flush, category);
    }
 
    ui_companion_driver_msg_queue_push(
@@ -8505,7 +8718,14 @@ static bool display_menu_libretro(
 
    if (     video_st->poke
          && video_st->poke->set_texture_enable)
-      video_st->poke->set_texture_enable(video_st->data, true, false);
+   {
+      bool fullscreen = false;
+#if defined(RARCH_MOBILE) && defined(HAVE_PIX16)
+      /* The threaded driver consumes this before Pix16's frame callback. */
+      fullscreen = menu_state_get_ptr()->driver_ctx == &menu_ctx_pix16;
+#endif
+      video_st->poke->set_texture_enable(video_st->data, true, fullscreen);
+   }
 
    if (libretro_running)
    {
@@ -8514,7 +8734,10 @@ static bool display_menu_libretro(
 
       video_driver_ff_frameskip_decide(current_time);
       calendar_time_set_held(runloop_calendar_held());
-      core_run();
+      /* Scanline Sync needs the time spent in the core behind the menu. */
+      runloop_st->core_run_time = RUNLOOP_NOW(runloop_st, CPU_FEATURES_MARK());
+      if (!core_run())
+         runloop_st->menu_core_skipped = true;
       runloop_load_deferred_auto_state();
       runloop_st->core_runtime_usec       +=
          runloop_core_runtime_tick(runloop_st, slowmotion_ratio, current_time);
@@ -8566,6 +8789,31 @@ static bool display_menu_libretro(
       old_pressed2                              = pressed2; \
       old_pressed3                              = pressed3; \
    }
+
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+/* One site for the game's frames and a fullscreen viewer's: a key
+ * held across the two is one press. */
+static VIDEO_NOINLINE void runloop_shader_hotkeys(const input_bits_t *bits)
+{
+   static bool old_next   = false;
+   static bool old_prev   = false;
+   static bool old_toggle = false;
+   bool next              = BIT256_GET_PTR(bits, RARCH_SHADER_NEXT);
+   bool prev              = BIT256_GET_PTR(bits, RARCH_SHADER_PREV);
+   bool toggle            = BIT256_GET_PTR(bits, RARCH_SHADER_TOGGLE);
+
+   if (next && !old_next)
+      command_event(CMD_EVENT_SHADER_NEXT, NULL);
+   else if (prev && !old_prev)
+      command_event(CMD_EVENT_SHADER_PREV, NULL);
+   else if (toggle && !old_toggle)
+      command_event(CMD_EVENT_SHADER_TOGGLE, NULL);
+
+   old_next               = next;
+   old_prev               = prev;
+   old_toggle             = toggle;
+}
+#endif
 
 static void runloop_pause_toggle(
       bool pause_pressed, bool old_pause_pressed,
@@ -8758,24 +9006,127 @@ static VIDEO_NOINLINE void runloop_rewind_init_pending(
 }
 #endif
 
-/* Appends " (<date>)" holding the slot's save state modification time,
- * in the menu's date/time style; appends nothing for an empty slot.
- * A time-only style still gets the date, which is what tells slots
- * apart. */
-static VIDEO_NOINLINE size_t runloop_state_slot_append_date(
-      char *s, size_t len, const char *name_savestate, int state_slot,
-      const settings_t *settings)
+static retro_atomic_int_t runloop_savestate_files_gen
+   = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+void runloop_savestate_files_changed(void)
 {
-   char path[PATH_MAX_LENGTH];
-   char date[64];
-   struct tm tm_;
+   retro_atomic_fetch_add_int(&runloop_savestate_files_gen, 1);
+}
+
+/* The last date looked up. The State Slot row asks for its date every
+ * frame the menu draws it, and the answer only changes when a state
+ * file does, so the stat and the formatting are done once per change
+ * of file, slot, content or date style. */
+static struct runloop_slot_date_cache
+{
+   uint32_t name_hash;
+   uint32_t style_key;
+   int      files_gen;
+   int      slot;
+   uint8_t  len;
+   bool     valid;
+   char     text[71];
+} runloop_slot_date_cache;
+
+/* Every slot's modification time from the last walk of the state
+ * folder, kept until a state is written or deleted (files_gen), the
+ * content's state name changes or more slots are wanted than were
+ * walked. Reopening the slot dropdown, or a slot hotkey after it was
+ * open, reads the disk again only when something there changed. */
+static struct runloop_slot_mtime_table
+{
+   int64_t  mtimes[SAVESTATE_SLOT_COUNT_MAX + 1];
+   /* Bit slot + 1: the slot's thumbnail was there at the walk */
+   uint8_t  png_bits[(SAVESTATE_SLOT_COUNT_MAX + 1 + 7) / 8];
+   size_t   found;
+   uint32_t name_hash;
+   int      files_gen;
+   int      count;
+} runloop_slot_mtime_table;
+
+static uint32_t runloop_savestate_name_hash(const char *name_savestate)
+{
+   uint32_t name_hash = 5381;
+   const char *c;
+   for (c = name_savestate; c && *c; c++)
+      name_hash = name_hash * 33 + (uint8_t)*c;
+   return name_hash;
+}
+
+static bool runloop_slot_mtime_table_valid(
+      const struct runloop_slot_mtime_table *table,
+      int files_gen, uint32_t name_hash, int count)
+{
+   return     table->count     >= count
+           && table->count     >  0
+           && table->files_gen == files_gen
+           && table->name_hash == name_hash;
+}
+
+const int64_t *runloop_state_slot_mtimes(const char *name_savestate,
+      int count, size_t *found)
+{
+   struct runloop_slot_mtime_table *table = &runloop_slot_mtime_table;
+   /* Read before the walk: a state finished during it moves the
+    * counter on, and the next call walks again */
+   int files_gen      = retro_atomic_load_acquire_int(
+         &runloop_savestate_files_gen);
+   uint32_t name_hash = runloop_savestate_name_hash(name_savestate);
+
+   if (count > SAVESTATE_SLOT_COUNT_MAX)
+      count = SAVESTATE_SLOT_COUNT_MAX;
+   if (!runloop_slot_mtime_table_valid(table, files_gen, name_hash, count))
+   {
+      table->found     = command_event_savestate_slot_mtimes(
+            name_savestate, table->mtimes, table->png_bits, count);
+      table->count     = count;
+      table->files_gen = files_gen;
+      table->name_hash = name_hash;
+   }
+   if (found)
+      *found = table->found;
+   return table->mtimes;
+}
+
+bool runloop_state_slot_thumbnail_known(const char *name_savestate,
+      int state_slot, bool *present)
+{
+   const struct runloop_slot_mtime_table *table = &runloop_slot_mtime_table;
+   int files_gen = retro_atomic_load_acquire_int(
+         &runloop_savestate_files_gen);
+
+   if (     state_slot < -1
+         || !runloop_slot_mtime_table_valid(table, files_gen,
+               runloop_savestate_name_hash(name_savestate), state_slot + 1))
+      return false;
+   *present = (table->png_bits[(state_slot + 1) >> 3]
+         >> ((state_slot + 1) & 7)) & 1;
+   return true;
+}
+
+/* Writes ": <date>", @path's modification time in the menu's
+ * date/time style, at @s; nothing (and 0) when there is no file or no
+ * room. A time-only style still gets the date, which is what tells
+ * slots apart. */
+size_t runloop_state_path_append_date(char *s, size_t len,
+      const char *path, const settings_t *settings)
+{
    int64_t mtime;
+   if (len < 4 || !path_get_mtime(path, &mtime))
+      return 0;
+   return runloop_state_mtime_append_date(s, len, mtime, settings);
+}
+
+/* runloop_state_path_append_date() for a time already read */
+size_t runloop_state_mtime_append_date(char *s, size_t len,
+      int64_t mtime, const settings_t *settings)
+{
+   struct tm tm_;
    time_t t;
    size_t _len;
 
-   if (     !runloop_savestate_name_slot_path(path, sizeof(path),
-               name_savestate, state_slot)
-         || !path_get_mtime(path, &mtime))
+   if (len < 4)
       return 0;
 
    t = (time_t)mtime;
@@ -8802,22 +9153,79 @@ static VIDEO_NOINLINE size_t runloop_state_slot_append_date(
          default:
             break;
       }
-      _len = menu_timedate_format(date, sizeof(date), style,
-            settings->uints.menu_timedate_date_separator, &tm_);
+      /* Formatted where it is wanted: no staging buffer */
+      _len = menu_timedate_format(s + 2, len - 2,
+            style, settings->uints.menu_timedate_date_separator, &tm_);
    }
 #else
    (void)settings;
-   _len = strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", &tm_);
+   _len = strftime(s + 2, len - 2, "%Y-%m-%d %H:%M:%S", &tm_);
 #endif
 
-   if (!_len || len < _len + 4)
+   if (!_len || _len + 2 >= len)
+   {
+      *s = '\0';
       return 0;
-   s[0]  = ' ';
-   s[1]  = '(';
-   memcpy(s + 2, date, _len);
-   s[_len + 2] = ')';
-   s[_len + 3] = '\0';
-   return _len + 3;
+   }
+   s[0] = ':';
+   s[1] = ' ';
+   return _len + 2;
+}
+
+/* Appends ": <date>" holding the slot's save state modification time;
+ * appends nothing for an empty slot. Kept: see the cache above. */
+VIDEO_NOINLINE size_t runloop_state_slot_append_date(
+      char *s, size_t len, const char *name_savestate, int state_slot,
+      const settings_t *settings)
+{
+   struct runloop_slot_date_cache *cache = &runloop_slot_date_cache;
+   char path[PATH_MAX_LENGTH];
+   int files_gen      = retro_atomic_load_acquire_int(
+         &runloop_savestate_files_gen);
+   uint32_t name_hash = runloop_savestate_name_hash(name_savestate);
+   uint32_t style_key = 0;
+
+#ifdef HAVE_MENU
+   style_key = settings->uints.menu_timedate_style
+      | (settings->uints.menu_timedate_date_separator << 16);
+#endif
+
+   if (     !cache->valid
+         || cache->files_gen != files_gen
+         || cache->slot      != state_slot
+         || cache->name_hash != name_hash
+         || cache->style_key != style_key)
+   {
+      cache->valid     = true;
+      cache->files_gen = files_gen;
+      cache->slot      = state_slot;
+      cache->name_hash = name_hash;
+      cache->style_key = style_key;
+      cache->text[0]   = '\0';
+      /* A slot the last folder walk covered still has that time: no
+       * path and no stat */
+      if (     state_slot >= -1
+            && runloop_slot_mtime_table_valid(&runloop_slot_mtime_table,
+               files_gen, name_hash, state_slot + 1))
+      {
+         int64_t mtime = runloop_slot_mtime_table.mtimes[state_slot + 1];
+         cache->len    = (uint8_t)(mtime
+            ? runloop_state_mtime_append_date(cache->text,
+               sizeof(cache->text), mtime, settings)
+            : 0);
+      }
+      else
+         cache->len    = (uint8_t)(runloop_savestate_name_slot_path(
+                  path, sizeof(path), name_savestate, state_slot)
+            ? runloop_state_path_append_date(cache->text,
+                  sizeof(cache->text), path, settings)
+            : 0);
+   }
+
+   if (!cache->len || len <= cache->len)
+      return 0;
+   memcpy(s, cache->text, cache->len + 1);
+   return cache->len;
 }
 
 static enum runloop_state_enum runloop_check_state(
@@ -9168,8 +9576,8 @@ static enum runloop_state_enum runloop_check_state(
          command_event(CMD_EVENT_CLOSE_CONTENT, NULL);
    }
 
-   /* Check quit hotkey */
-   if (!(input_st->flags & INP_FLAG_WAIT_INPUT_RELEASE))
+   /* Quit has passed the per-control hold above. A controller button
+    * still waiting for release must not suppress a new quit key. */
    {
       static bool quit_key       = false;
       static bool old_quit_key   = false;
@@ -9371,14 +9779,34 @@ static enum runloop_state_enum runloop_check_state(
 #endif
 
 #ifdef HAVE_MENU
+#ifdef HAVE_CONFIGFILE
+   /* A staged launch may close the menu before the request runs.
+    * Replacing the config can recreate the menu driver, so do it
+    * before taking menu pointers. */
+   if (     !(menu_st->flags & MENU_ST_FLAG_ALIVE)
+         && (menu_st->flags & MENU_ST_FLAG_PENDING_CONFIG_REPLACE)
+         && !runloop_st->content_switching
+         && !task_content_load_pending())
+   {
+      bool config_save_on_exit = settings->bools.config_save_on_exit;
+      menu_st->flags          &= ~MENU_ST_FLAG_PENDING_CONFIG_REPLACE;
+      config_replace(config_save_on_exit, menu_st->pending_config_path);
+      return RUNLOOP_STATE_POLLED_AND_CONTINUE;
+   }
+#endif
+
+   /* With the menu closed too: the desktop companion shows these rows */
+   menu_setting_video_screens_shown();
    if (menu_st->flags & MENU_ST_FLAG_ALIVE)
    {
       enum menu_action action;
-      static input_bits_t old_input = {{0}};
+      /* last frame's buttons and hotkeys: only the words are kept */
+      static uint32_t menu_old_bits[ARRAY_SIZE(current_bits.data)];
       /* the time of the poll whose bits arrive next frame */
       static retro_time_t input_poll_time_us;
       bool focused                  = false;
-      input_bits_t trigger_input    = current_bits;
+      /* only its words are filled: menu_event() reads no more */
+      input_bits_t trigger_input;
       unsigned screensaver_timeout  = settings->uints.menu_screensaver_timeout;
 
       /* Get current time */
@@ -9393,17 +9821,21 @@ static enum runloop_state_enum runloop_check_state(
 
       input_driver_poll_between_frames(cbs->poll_cb);
 
-      bits_clear_bits(trigger_input.data, old_input.data,
-            ARRAY_SIZE(trigger_input.data));
-
-      /* 'trigger_input' is fully derived at this point, so record
-       * the input state now rather than at the end of the block.
-       * Several pending-action paths below (config replace, quick
-       * menu, startup page, close content) return early, which
-       * would otherwise leave 'old_input' holding a stale baseline
-       * and cause a still-held button to be re-reported as a fresh
-       * press on the following frame */
-      old_input                 = current_bits;
+      /* What is newly down, and this frame kept as the next one's
+       * last, in one pass. Recorded here, not at the end of the
+       * block: several pending-action paths below (config replace,
+       * quick menu, startup page, close content) return early, which
+       * would otherwise leave 'menu_old_bits' a stale baseline and a
+       * still-held button re-reported as a fresh press next frame */
+      {
+         unsigned w;
+         for (w = 0; w < ARRAY_SIZE(menu_old_bits); w++)
+         {
+            uint32_t cur              = current_bits.data[w];
+            trigger_input.data[w]     = cur & ~menu_old_bits[w];
+            menu_old_bits[w]          = cur;
+         }
+      }
 
       action                    = (enum menu_action)menu_event(
             settings,
@@ -9443,20 +9875,12 @@ static enum runloop_state_enum runloop_check_state(
                          | MENU_ST_FLAG_PREVENT_POPULATE;
 
 #ifdef HAVE_CONFIGFILE
-      /* If a configuration file load was requested on the previous
-       * frame, perform it now - before the menu is iterated and while
-       * no menu list/driver pointers are held on the stack.
-       * config_replace() triggers a full driver/menu reinit (and may
-       * free and recreate the menu driver), so it must never run from
-       * within menu iteration. Exit afterwards to start the next frame
-       * with a freshly (re)built menu. */
-      /* A content load in flight owns the session until it is through:
-       * a pending config replace or close starts another load (of the
-       * dummy core) and a pending core reload loads a library into a
-       * session the job is still building, so each waits, flag set,
-       * for the frame after the load. */
+      /* config_replace() may free and recreate the menu driver, so it
+       * never runs from within menu iteration. A content load in
+       * flight owns the session until it is through. */
       if (     (menu_st->flags & MENU_ST_FLAG_PENDING_CONFIG_REPLACE)
-            && !runloop_st->content_switching)
+            && !runloop_st->content_switching
+            && !task_content_load_pending())
       {
          bool config_save_on_exit = settings->bools.config_save_on_exit;
          menu_st->flags          &= ~MENU_ST_FLAG_PENDING_CONFIG_REPLACE;
@@ -9548,7 +9972,7 @@ static enum runloop_state_enum runloop_check_state(
             case MENU_STARTUP_PAGE_START_DIRECTORY:
                generic_action_ok_displaylist_push(
                      msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES),
-                     NULL,
+                     settings->paths.directory_menu_content,
                      MENU_ENUM_LABEL_FAVORITES_STR,
                      MENU_SETTING_ACTION_FAVORITES_DIR,
                      0, 0, ACTION_OK_DL_CONTENT_LIST);
@@ -9583,7 +10007,7 @@ static enum runloop_state_enum runloop_check_state(
                && !runloop_st->content_switching)
       {
          menu_list_t *menu_list    = menu_st->entries.list;
-         file_list_t *menu_stack   = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
+         menu_rows_t *menu_stack   = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
          const char *deferred_path = menu ? menu->deferred_path : NULL;
          const char *flush_target  = MENU_ENUM_LABEL_MAIN_MENU_STR;
          size_t stack_offset       = 1;
@@ -9627,7 +10051,8 @@ static enum runloop_state_enum runloop_check_state(
             }
          }
 
-         if (!(menu_st->flags & MENU_ST_FLAG_PENDING_ENV_SHUTDOWN_FLUSH))
+         if (     (menu_st->flags & MENU_ST_FLAG_PENDING_CLOSE_CONTENT)
+               || !(menu_st->flags & MENU_ST_FLAG_PENDING_ENV_SHUTDOWN_FLUSH))
             command_event(CMD_EVENT_UNLOAD_CORE, NULL);
 
          menu_entries_flush_stack(flush_target, 0);
@@ -9650,7 +10075,7 @@ static enum runloop_state_enum runloop_check_state(
          /* Ozone requires thumbnail refreshing */
          if (menu_st->driver_ctx && menu_st->driver_ctx->refresh_thumbnail_image)
             menu_st->driver_ctx->refresh_thumbnail_image(
-                  menu_st->userdata, i);
+                  menu_st->userdata, i, MENU_THUMBNAIL_REFRESH_CONTENT);
 
          if (reset_navigation)
             menu_st->selection_ptr = 0;
@@ -9776,6 +10201,7 @@ static enum runloop_state_enum runloop_check_state(
 
          if (menu)
          {
+            bool cached_after_texture = false;
             if (BIT64_GET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER))
                p_disp->flags |= GFX_DISP_FLAG_FB_DIRTY;
 
@@ -9800,12 +10226,36 @@ static enum runloop_state_enum runloop_check_state(
 
             if (      (menu_st->flags & MENU_ST_FLAG_ALIVE)
                   && !(runloop_st->flags & RUNLOOP_FLAG_IDLE))
+            {
+#if defined(HAVE_THREADS) && defined(HAVE_RGUI)
+               /* A running core can submit video inside core_run(). Give
+                * that submission the menu drawn for this iteration. RGUI
+                * clears the dirty flag on publication. Keep the normal
+                * post-core update for redraws and driver reinitialization. */
+               if (libretro_running && (p_disp->flags & GFX_DISP_FLAG_FB_DIRTY)
+                     && (menu = menu_st->driver_data) != NULL
+                     && menu->driver_ctx == &menu_ctx_rgui
+                     && VIDEO_DRIVER_IS_THREADED_INTERNAL(video_st)
+                     && !menu_driver_media_startup_token())
+                  menu->driver_ctx->set_texture(menu->userdata);
+#endif
                /* A frame the core is not due presents the last one it
                 * made, with the menu over it */
                if (display_menu_libretro(runloop_st, input_st,
                         settings->floats.slowmotion_ratio,
                         libretro_running && core_due, current_time))
-                  video_driver_cached_frame();
+               {
+                  /* A paused threaded RGUI frame consumes the menu texture
+                   * during submission. Publish this iteration's drawing first. */
+#if defined(HAVE_THREADS) && defined(HAVE_RGUI)
+                  cached_after_texture = !libretro_running
+                        && menu->driver_ctx == &menu_ctx_rgui
+                        && VIDEO_DRIVER_IS_THREADED_INTERNAL(video_st);
+#endif
+                  if (!cached_after_texture)
+                     video_driver_cached_frame();
+               }
+            }
 
             /* Core execution inside display_menu_libretro() can trigger
              * a driver reinit (e.g. RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO
@@ -9819,6 +10269,8 @@ static enum runloop_state_enum runloop_check_state(
 
                menu->state            = 0;
             }
+            if (cached_after_texture)
+               video_driver_cached_frame();
          }
 
          /* Feed the audio device one frame of silence while the core is
@@ -9832,7 +10284,7 @@ static enum runloop_state_enum runloop_check_state(
             audio_driver_menu_sample(display_rate ? current_time : 0);
       }
 
-      /* Note: 'old_input' is recorded earlier, immediately after
+      /* Note: 'menu_old_bits' is recorded earlier, immediately after
        * 'trigger_input' is derived */
 
       /* Handle dialog confirmed event */
@@ -10104,7 +10556,14 @@ static enum runloop_state_enum runloop_check_state(
 #ifdef HAVE_MENU
    /* Stop checking the rest of the hotkeys if menu is alive */
    if (menu_st->flags & MENU_ST_FLAG_ALIVE)
+   {
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+      /* A fullscreen viewer's picture is drawn through the shader */
+      if (!display_kb && menu_driver_fullscreen_viewer())
+         runloop_shader_hotkeys(&current_bits);
+#endif
       return RUNLOOP_STATE_MENU;
+   }
 #endif
 
 #ifdef HAVE_NETWORKING
@@ -10456,7 +10915,8 @@ static enum runloop_state_enum runloop_check_state(
          check = true;
          state_slot++;
          /* Wrap-around to 0 */
-         if (state_slot > 999)
+         /* Slot count starts from 0 therefore slot size must be -1 */
+         if (state_slot > SETTINGS_SAVESTATE_SLOT_SIZE(settings) - 1)
             state_slot = 0;
       }
       else if (slot_decrease && !old_slot_decrease)
@@ -10470,43 +10930,50 @@ static enum runloop_state_enum runloop_check_state(
 
       if (check)
       {
-         size_t _len, date_len;
+         size_t _len;
          char msg[128];
+         bool slot_widget = false;
 
          configuration_set_int(settings, settings->ints.state_slot, state_slot);
-         _len  = strlcpy(msg, msg_hash_to_str(MSG_STATE_SLOT), sizeof(msg));
-         _len += snprintf(msg + _len, sizeof(msg) - _len, ": %d", state_slot);
+
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_SCREENSHOTS)
+         slot_widget = dispwidget_get_ptr()->active
+               && settings->bools.savestate_thumbnail_enable;
+#endif
+         /* The slot widget's caption is the slot and its date; a
+          * message names the setting first. Either is written in
+          * place, once. */
+         _len = 0;
+         if (!slot_widget)
+         {
+            _len  = strlcpy(msg, msg_hash_to_str(MSG_STATE_SLOT), sizeof(msg));
+            _len += strlcpy(msg + _len, " ", sizeof(msg) - _len);
+         }
+         if (_len < sizeof(msg))
+         {
+            if (state_slot < 0)
+               _len += strlcpy(msg + _len, "Auto", sizeof(msg) - _len);
+            else
+               _len += snprintf(msg + _len, sizeof(msg) - _len, "#%d", state_slot);
+         }
          if (_len >= sizeof(msg))
             _len = sizeof(msg) - 1;
-         date_len = runloop_state_slot_append_date(msg + _len,
-               sizeof(msg) - _len, runloop_st->name.savestate,
+         _len += runloop_state_slot_append_date(msg + _len,
+               sizeof(msg) - _len,
+               runloop_st->name.savestate,
                state_slot, settings);
-         _len    += date_len;
 
-#ifdef HAVE_GFX_WIDGETS
-#ifdef HAVE_SCREENSHOTS
-         if (dispwidget_get_ptr()->active && settings->bools.savestate_thumbnail_enable)
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_SCREENSHOTS)
+         if (slot_widget)
          {
             char path[PATH_MAX_LENGTH];
-            char slot[16];
-            size_t slot_len;
-
             gfx_savestate_thumbnail_get_path(path, sizeof(path),
                   runloop_st->name.savestate, state_slot);
-
-            if (state_slot < 0)
-               slot_len = strlcpy(slot, "Auto", sizeof(slot));
-            else
-               slot_len = snprintf(slot, sizeof(slot), "%d", state_slot);
-
-            /* The caption is the slot followed by the date already in msg */
-            memmove(msg + slot_len, msg + _len - date_len, date_len + 1);
-            memcpy(msg, slot, slot_len);
-
             gfx_widget_state_slot_show(dispwidget_get_ptr(), msg, path);
          }
          else
 #endif
+#ifdef HAVE_GFX_WIDGETS
          if (dispwidget_get_ptr()->active)
             gfx_widget_set_generic_message(msg, 1000);
          else
@@ -10613,10 +11080,7 @@ static enum runloop_state_enum runloop_check_state(
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    /* Check shader hotkeys */
-   HOTKEY_CHECK3(
-         RARCH_SHADER_NEXT,   CMD_EVENT_SHADER_NEXT,
-         RARCH_SHADER_PREV,   CMD_EVENT_SHADER_PREV,
-         RARCH_SHADER_TOGGLE, CMD_EVENT_SHADER_TOGGLE);
+   runloop_shader_hotkeys(&current_bits);
 
    {
       /* Check shader hold hotkey */
@@ -10911,6 +11375,7 @@ int runloop_iterate(void)
 
    /* Tick deferred shader compilation (one pass per frame) */
    video_driver_shader_deferred_tick();
+   video_driver_screen_shaders_tick();
 
 #ifdef HAVE_OPENXR
    video_driver_headset_poll();
@@ -11036,8 +11501,21 @@ int runloop_iterate(void)
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
    /* before core_run's autosave lock and the menu's own paths */
-   if (core_session_pending())
+   if (     core_session_pending()
+         && !runloop_st->content_closing
+         && (!runloop_st->content_switching || task_content_session_waiting()))
+   {
       core_session_close_failed();
+      if (task_content_session_waiting())
+      {
+         /* A paused menu still needs staged bring-up. Keep the switch
+          * guard through that poll so core_run cannot poll it again. */
+         if (core_session_up())
+            task_content_session_finished(true);
+         else
+            core_session_poll();
+      }
+   }
 #endif
 
    switch ((enum runloop_state_enum)runloop_check_state(
@@ -11118,11 +11596,9 @@ int runloop_iterate(void)
 #ifdef HAVE_CHEEVOS
          if (runloop_st->frame_work & RUNLOOP_WORK_CHEEVOS)
          {
-            if (runloop_is_libretro_running(runloop_st, menu_pause_libretro))
-            {
-               if (!runloop_st->menu_core_skipped)
-                  rcheevos_test();
-            }
+            if (   runloop_is_libretro_running(runloop_st, menu_pause_libretro)
+                && !runloop_st->menu_core_skipped)
+               rcheevos_test();
             else
                rcheevos_idle();
          }
@@ -11255,6 +11731,8 @@ int runloop_iterate(void)
           (runloop_st->core_options && runloop_st->core_options->updated))
          serialization_clear_history();
 
+      if (!want_runahead)
+         video_screen_images_show_main();
       if (want_runahead)
          frame_advanced = runahead_run(
                runloop_st,
@@ -11267,6 +11745,11 @@ int runloop_iterate(void)
 #endif
          frame_advanced = core_run();
    }
+
+   /* Only a retained gameplay frame ages a hold pulse. Speculative
+    * frames, extra polls and the core running behind the menu do not. */
+   if (frame_advanced && input_st->hold_btns.release_ports)
+      input_hold_frame_advance(&input_st->hold_btns);
 
 #ifdef HAVE_REWIND
    /* A push the preemptive frames did not get to take */
@@ -11288,7 +11771,7 @@ int runloop_iterate(void)
       runloop_frame_work_set(RUNLOOP_WORK_PAUSE_LOADED, false);
       command_event(CMD_EVENT_PAUSE, NULL);
    }
-#else
+#elif !defined(HAVE_CHEEVOS)
    (void)frame_advanced;
 #endif
 
@@ -11299,7 +11782,12 @@ int runloop_iterate(void)
 
 #ifdef HAVE_CHEEVOS
    if (runloop_st->frame_work & RUNLOOP_WORK_CHEEVOS)
-      rcheevos_test();
+   {
+      if (frame_advanced)
+         rcheevos_test();
+      else
+         rcheevos_idle();
+   }
 #endif
 #ifdef HAVE_CHEATS
    if (runloop_st->frame_work & RUNLOOP_WORK_CHEATS)
@@ -11612,16 +12100,13 @@ void runloop_msg_queue_deinit(void)
          struct runloop_deferred_msg *node =
                (struct runloop_deferred_msg *)link;
          link = link->next;
-         free(node->msg);
-         free(node->title);
          free(node);
       }
    }
 #endif
 
-   msg_queue_deinitialize(&runloop_st->msg_queue);
+   runloop_notices_deinit(&runloop_st->notices);
 
-   runloop_st->msg_queue_size = 0;
 }
 
 void runloop_msg_queue_drain_deferred(void)
@@ -11640,39 +12125,36 @@ void runloop_msg_queue_drain_deferred(void)
    {
       struct runloop_deferred_msg *node =
             (struct runloop_deferred_msg *)link;
+      const char *msg = (const char*)(node + 1);
       link = link->next;
       if (node->core_status)
       {
          /* The STATUS slot's own rule, applied here on the main
           * thread: overwrite only at the same or higher priority. */
-         if (   !runloop_st->core_status_msg.set
+         if (   !runloop_st->core_status_msg.len
              || (runloop_st->core_status_msg.priority <= node->prio))
          {
-            if (node->msg && *node->msg)
+            if (*msg)
             {
                /* The same store the direct path makes, for the same
                 * reason: the guard bites on the held priority. */
-               strlcpy(runloop_st->core_status_msg.str, node->msg,
-                     sizeof(runloop_st->core_status_msg.str));
+               runloop_core_status_copy(&runloop_st->core_status_msg, msg);
                runloop_st->core_status_msg.priority = node->prio;
                runloop_st->core_status_msg.duration = (float)node->duration;
-               runloop_st->core_status_msg.set      = true;
             }
             else
             {
                runloop_st->core_status_msg.str[0]   = '\0';
                runloop_st->core_status_msg.priority = 0;
                runloop_st->core_status_msg.duration = 0.0f;
-               runloop_st->core_status_msg.set      = false;
+               runloop_st->core_status_msg.len      = 0;
             }
          }
       }
-      else if (node->msg)
-         runloop_msg_queue_push(node->msg, node->len, node->prio,
+      else
+         runloop_msg_queue_push(msg, node->len, node->prio,
                node->duration, node->flush, node->title,
                node->icon, node->category);
-      free(node->msg);
-      free(node->title);
       free(node);
    }
 #endif
@@ -11683,7 +12165,7 @@ void runloop_msg_queue_init(void)
    runloop_state_t *runloop_st = &runloop_state;
 
    runloop_msg_queue_deinit();
-   msg_queue_initialize(&runloop_st->msg_queue, 8);
+   runloop_notices_init(&runloop_st->notices);
 #ifdef HAVE_THREADS
    mpsc_stack_init(&runloop_st->msg_queue_deferred);
    runloop_st->msg_queue_main_id = sthread_get_current_thread_id();
@@ -11695,9 +12177,6 @@ void runloop_task_msg_queue_push(retro_task_t *task, const char *msg,
       unsigned prio, unsigned duration, bool flush)
 {
 #if defined(HAVE_GFX_WIDGETS)
-#ifdef HAVE_MENU
-   struct menu_state *menu_st     = menu_state_get_ptr();
-#endif
 #ifdef HAVE_ACCESSIBILITY
    access_state_t *access_st      = access_state_get_ptr();
    settings_t *settings           = config_get_ptr();
@@ -11724,22 +12203,8 @@ void runloop_task_msg_queue_push(retro_task_t *task, const char *msg,
                   (char*)msg, 0);
 #endif
       }
-      gfx_widgets_msg_queue_push(
-            task,
-            msg,
-            strlen(msg),
-            duration,
-            NULL,
-            (enum message_queue_icon)MESSAGE_QUEUE_CATEGORY_INFO,
-            (enum message_queue_category)MESSAGE_QUEUE_ICON_DEFAULT,
-            prio,
-            flush,
-#ifdef HAVE_MENU
-            (menu_st->flags & MENU_ST_FLAG_ALIVE) ? true : false
-#else
-            false
-#endif
-            );
+      gfx_widgets_msg_queue_push(task, msg, duration,
+            MESSAGE_QUEUE_CATEGORY_INFO);
    }
    else
 #endif
@@ -11758,25 +12223,28 @@ bool runloop_get_current_savestate_path(char *s, size_t len)
 bool runloop_get_savestate_path(char *s, size_t len, int state_slot)
 {
    return runloop_savestate_name_slot_path(s, len,
-         runloop_state.name.savestate, state_slot);
+         runloop_state.name.savestate, state_slot) != 0;
 }
 
-bool runloop_savestate_name_slot_path(char *s, size_t len,
+/* Returns the path's length, 0 when there is no state name */
+size_t runloop_savestate_name_slot_path(char *s, size_t len,
       const char *name_savestate, int state_slot)
 {
-   if (!s || !name_savestate || !*name_savestate)
-      return false;
+   size_t _len;
+
+   if (!s || !len || !name_savestate || !*name_savestate)
+      return 0;
 
    if (state_slot < 0)
-      fill_pathname_join_delim(s, name_savestate, "auto", '.', len);
+      _len = fill_pathname_join_delim(s, name_savestate, "auto", '.', len);
    else
    {
-      size_t _len = strlcpy(s, name_savestate, len);
-      if (state_slot > 0)
-         snprintf(s + _len, len - _len, "%d", state_slot);
+      _len = strlcpy(s, name_savestate, len);
+      if (state_slot > 0 && _len < len)
+         _len += snprintf(s + _len, len - _len, "%d", state_slot);
    }
 
-   return true;
+   return (_len < len) ? _len : len - 1;
 }
 
 bool runloop_savestate_exists(int slot)
@@ -12124,10 +12592,16 @@ bool core_load_game(retro_ctx_load_content_info_t *load_info)
    calendar_time_capture();
 
    CORE_SESSION_CONSOLE_ENTER(runloop_st, 0);
+#ifdef HAVE_IMAGEVIEWER
+   if (!load_info && runloop_st->current_core_type == CORE_TYPE_IMAGEVIEWER &&
+         task_content_pending_image())
+      game_loaded = libretro_imageviewer_load_memory(task_content_pending_image());
+   else
+#endif
    if (load_info && load_info->special)
       game_loaded = runloop_st->current_core.retro_load_game_special(
-            load_info->special->id, load_info->info, load_info->content->size);
-   else if (load_info && (load_info->content->elems[0].data && *load_info->content->elems[0].data))
+            load_info->special->id, load_info->info, load_info->count);
+   else if (load_info && (load_info->first_path && *load_info->first_path))
       game_loaded = runloop_st->current_core.retro_load_game(load_info->info);
    else if (content_get_flags() & CONTENT_ST_FLAG_CORE_DOES_NOT_NEED_CONTENT)
       game_loaded = runloop_st->current_core.retro_load_game(NULL);
@@ -13088,7 +13562,7 @@ void runloop_path_deinit_subsystem(void)
 {
    runloop_state_t *runloop_st  = &runloop_state;
    if (runloop_st->subsystem_fullpaths)
-      string_list_free(runloop_st->subsystem_fullpaths);
+      free(runloop_st->subsystem_fullpaths);
    runloop_st->subsystem_fullpaths = NULL;
 }
 
@@ -13097,29 +13571,75 @@ static void runloop_path_join_names(char *s, size_t len,
       const char *const *paths, unsigned count)
 {
    unsigned i;
-   union string_list_elem_attr attr;
-   struct string_list names = {0};
+   size_t used = 0;
 
-   string_list_initialize(&names);
-   attr.i = 0;
-   for (i = 0; i < count; i++)
+   if (!len)
+      return;
+   for (i = 0; i < count && used < len - 1; i++)
    {
-      char *dot;
-      if (     string_list_append(&names, path_basename(paths[i]), attr)
-            && (dot = strrchr(names.elems[names.size - 1].data, '.')))
-         *dot = '\0';
-   }
+      const char *base, *dot;
+      size_t n;
+      if (i)
+      {
+         n = strlcpy(s + used, " + ", len - used);
+         if (n >= len - used - 1)
+            return;
+         used += n;
+      }
 
-   *s = '\0';
-   string_list_join_concat(s, len, &names, " + ");
-   string_list_deinitialize(&names);
+      base = path_basename(paths[i]);
+      dot  = strrchr(base, '.');
+      n    = dot ? (size_t)(dot - base) : strlen(base);
+      if (n > len - used - 1)
+         n = len - used - 1;
+      memcpy(s + used, base, n);
+      used += n;
+   }
+   s[used] = '\0';
 }
 
-void runloop_path_set_special(char **argv, unsigned num_content)
+/* The source paths can be cleared before unload. Keep the fixed list
+ * and its own copies together until runloop_path_deinit_subsystem(). */
+static struct subsystem_paths *runloop_subsystem_paths(
+      const char *const *paths, size_t count)
 {
-   size_t i;
+   struct subsystem_paths *list;
+   uint32_t *offsets;
+   char *strings;
+   size_t bytes = 0;
+   size_t header;
+   unsigned i;
+   if (count > (SIZE_MAX - sizeof(*list)) / sizeof(uint32_t))
+      return NULL;
+   header = sizeof(*list) + count * sizeof(uint32_t);
+   for (i = 0; i < count; i++)
+   {
+      size_t len = strlen(paths[i]);
+      if (len >= UINT32_MAX - bytes || len >= SIZE_MAX - header - bytes)
+         return NULL;
+      bytes += len + 1;
+   }
+   list = (struct subsystem_paths*)malloc(header + bytes);
+   if (!list)
+      return NULL;
+   list->size  = (uint32_t)count;
+   list->bytes = (uint32_t)bytes;
+   offsets = (uint32_t*)(list + 1);
+   strings = (char*)(offsets + count);
+   bytes = 0;
+   for (i = 0; i < count; i++)
+   {
+      size_t len = strlen(paths[i]) + 1;
+      offsets[i] = (uint32_t)bytes;
+      memcpy(strings + bytes, paths[i], len);
+      bytes += len;
+   }
+   return list;
+}
+
+void runloop_path_set_special(const char *const *argv, unsigned num_content)
+{
    char str[PATH_MAX_LENGTH];
-   union string_list_elem_attr attr;
    bool is_dir                         = false;
    runloop_state_t         *runloop_st = &runloop_state;
    const char *savestate_dir           = runloop_st->savestate_dir;
@@ -13127,14 +13647,10 @@ void runloop_path_set_special(char **argv, unsigned num_content)
    /* First content file is the significant one. */
    runloop_path_set_basename(argv[0]);
 
-   runloop_st->subsystem_fullpaths     = string_list_new();
+   runloop_st->subsystem_fullpaths = runloop_subsystem_paths(
+         argv, num_content);
 
-   attr.i = 0;
-
-   for (i = 0; i < num_content; i++)
-      string_list_append(runloop_st->subsystem_fullpaths, argv[i], attr);
-
-   runloop_path_join_names(str, sizeof(str), (const char *const*)argv,
+   runloop_path_join_names(str, sizeof(str), argv,
          num_content);
 
    /* We defer SRAM path updates until we can resolve it.

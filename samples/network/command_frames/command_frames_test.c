@@ -13,6 +13,7 @@
 #include "../../../retroarch.h"
 #include "../../../configuration.h"
 #include "../../../command.h"
+#include "../../../paths.h"
 #include "../../../input/input_driver.h"
 #include "../../../frontend/frontend_driver.h"
 #include "../../../frontend/frontend.h"
@@ -81,9 +82,26 @@ static void whole_receive(command_t *cmd, const char *data, size_t n)
    memcpy(whole, data, whole_len);
    whole[whole_len] = '\0';
 }
+/* Keep the server bound while obtaining the port assigned for this run. */
+static uint16_t udp_port;
+static bool capture_udp_port;
+bool __real_socket_bind(int fd, void *data);
+bool __wrap_socket_bind(int fd, void *data)
+{
+   struct sockaddr_in addr;
+   socklen_t len = sizeof(addr);
+   if (!__real_socket_bind(fd, data))
+      return false;
+   if (capture_udp_port)
+   {
+      if (getsockname(fd, (struct sockaddr*)&addr, &len) != 0)
+         return false;
+      udp_port = ntohs(addr.sin_port);
+   }
+   return true;
+}
 /* @line sent to the network command interface as a client would, read
  * through its own parser; the reply, if any, in @out. */
-#define UDP_PORT 55437
 static void udp_line(const char *line, char *out, size_t cap)
 {
    static command_t *net;
@@ -95,8 +113,12 @@ static void udp_line(const char *line, char *out, size_t cap)
    if (!net)
    {
       network_init();
-      net = command_network_new(UDP_PORT, "127.0.0.1");
-      fd  = socket_init((void**)&to, UDP_PORT, "127.0.0.1",
+      capture_udp_port = true;
+      net = command_network_new(0, "127.0.0.1");
+      capture_udp_port = false;
+      if (!net || !udp_port)
+         return;
+      fd  = socket_init((void**)&to, udp_port, "127.0.0.1",
             SOCKET_TYPE_DATAGRAM, AF_INET);
       if (fd >= 0)
          socket_nonblock(fd);
@@ -176,7 +198,14 @@ int main(int argc, char **argv)
       settings->bools.run_ahead_enabled=false;
       settings->bools.preemptive_frames_enable=true;
       preempt_deinit(loop);
+#ifdef HAVE_REWIND
+      settings->bools.rewind_enable=true;
+      CHECK(command_event(CMD_EVENT_REWIND_INIT,NULL));
+#endif
       if (!preempt_init(loop)) return 2;
+#ifdef HAVE_REWIND
+      CHECK(loop->preempt_data->rewind_pool != NULL);
+#endif
       base=*state; before=calls; reply[0]=0;
       if (!command_run_frames(&cmd,"3")) return 2;
       for (i=0;i<3;i++) runloop_iterate();
@@ -203,6 +232,10 @@ int main(int argc, char **argv)
       }
       CHECK(command_release_input(&cmd,""));
       preempt_deinit(loop);
+#ifdef HAVE_REWIND
+      settings->bools.rewind_enable=false;
+      CHECK(command_event(CMD_EVENT_REWIND_DEINIT,NULL));
+#endif
    }
 
    /* STATE answers as STATE, not as the command it runs */
@@ -561,6 +594,14 @@ int main(int argc, char **argv)
    /* asking after the core already loaded opens the same library,
     * whose retro_set_environment must not be called mid-session */
    command_load_core(&cmd,argv[1]);
+   /* the blanks a line ends with are not the core's name */
+   {
+      char req[1024];
+      snprintf(req,sizeof(req),"%s \t",argv[1]);
+      reply[0]=0;
+      command_load_core(&cmd,req);
+      CHECK(!strstr(reply,"no core at"));
+   }
    cmd.error=false; reply[0]=0;
    CHECK(command_read_memory(&cmd,"1009 1")
          && !strcmp(reply,"READ_CORE_MEMORY 1009 00\n"));
@@ -1693,13 +1734,17 @@ int main(int argc, char **argv)
    /* --command: a STEPS list's "; " is not where the host starts */
    {
       char out[256];
-      CHECK(command_network_send("STEPS run 2; run 1|on;127.0.0.1;55437"));
+      char request[80];
+      snprintf(request, sizeof(request), "STEPS run 2; run 1|on;127.0.0.1;%u",
+            (unsigned)udp_port);
+      CHECK(command_network_send(request));
       udp_line("STEPS |on", out, sizeof(out));
       CHECK(!strncmp(out, "QUEUED 2\n", 9));
       command_run_frames_cancel("tidying up");
       /* ";;port": the empty host is the default one */
       udp_line("STEPS |on", out, sizeof(out));
-      CHECK(command_network_send("STEPS run 2|on;;55437"));
+      snprintf(request, sizeof(request), "STEPS run 2|on;;%u", (unsigned)udp_port);
+      CHECK(command_network_send(request));
       udp_line("STEPS |on", out, sizeof(out));
       CHECK(!strncmp(out, "QUEUED 1\n", 9));
       command_run_frames_cancel("tidying up");
@@ -1725,29 +1770,51 @@ int main(int argc, char **argv)
    reply[0]=0;
    CHECK(command_steps(&cmd,"|on") && !strcmp(reply,"QUEUED 0\n"));
    /* LOAD_CONTENT paused from no running content: how many frames the
-    * core has run once it answers - 1007 counts them */
+    * core has run once it answers - 1007 counts them. The blanks a line
+    * ends with belong to neither the content's name nor the "on", unless
+    * a file is named with them: then that file is the content. */
    {
-      char line[1024];
-      FILE *f = fopen("command_frames_test.bin", "wb");
-      if (f) { fputs("x", f); fclose(f); }
-      snprintf(line, sizeof(line), "%s|command_frames_test.bin|on", argv[1]);
-      cmd.structured=true;
-      reply[0]=0;
-      CHECK(command_load_content(&cmd,line));
-      for (i=0;i<60 && !reply[0];i++) { runloop_iterate(); task_queue_check(); }
-      CHECK(!strncmp(reply,"LOAD_CONTENT ",13));
-      reply[0]=0;
-      CHECK(command_read_memory(&cmd,"1007 1")
-            && !strcmp(reply,"READ_CORE_MEMORY 1007 01\n"));
-      for (i=0;i<5;i++) runloop_iterate();
-      reply[0]=0;
-      /* and one more, the frame the pause waits for, as a core is
-       * only marked running once it has run one */
-      CHECK(command_read_memory(&cmd,"1007 1")
-            && !strcmp(reply,"READ_CORE_MEMORY 1007 02\n"));
-      CHECK(loop->flags & RUNLOOP_FLAG_PAUSED);
-      cmd.structured=false;
-      remove("command_frames_test.bin");
+      static const char *const forms[] = {
+         "%s|command_frames_test.bin|on",
+         "%s|command_frames_test.bin \t|on \t",
+         "%s|command_frames_test.bin |on"
+      };
+      unsigned form;
+      for (form=0;form<3;form++)
+      {
+         char line[1024];
+         const char *name = form == 2 ? "command_frames_test.bin "
+               : "command_frames_test.bin";
+         const char *loaded;
+         FILE *f = fopen(name, "wb");
+         if (f) { fputs("x", f); fclose(f); }
+         snprintf(line, sizeof(line), forms[form], argv[1]);
+         cmd.structured=true;
+         reply[0]=0;
+         CHECK(command_load_content(&cmd,line));
+         for (i=0;i<60 && !reply[0];i++) { runloop_iterate(); task_queue_check(); }
+         CHECK(!strncmp(reply,"LOAD_CONTENT ",13));
+         loaded = path_get(RARCH_PATH_CONTENT);
+         CHECK(loaded && strlen(loaded) >= strlen(name)
+               && !strcmp(loaded + strlen(loaded) - strlen(name), name));
+         reply[0]=0;
+         CHECK(command_read_memory(&cmd,"1007 1")
+               && !strcmp(reply,"READ_CORE_MEMORY 1007 01\n"));
+         for (i=0;i<5;i++) runloop_iterate();
+         reply[0]=0;
+         /* and one more, the frame the pause waits for, as a core is
+          * only marked running once it has run one */
+         CHECK(command_read_memory(&cmd,"1007 1")
+               && !strcmp(reply,"READ_CORE_MEMORY 1007 02\n"));
+         CHECK(loop->flags & RUNLOOP_FLAG_PAUSED);
+         cmd.structured=false;
+         remove(name);
+         if (form < 2)
+         {
+            command_event(CMD_EVENT_UNLOAD_CORE,NULL);
+            for (i=0;i<8;i++) { runloop_iterate(); task_queue_check(); }
+         }
+      }
    }
    main_exit(NULL); remove(cfg_path);
    printf("command_frames: %s (%u failures)\n",failures?"FAIL":"PASS",failures);

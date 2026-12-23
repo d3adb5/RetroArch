@@ -310,6 +310,7 @@ CRYPTO
 #include "../gfx/video_driver.c"
 #include "../gfx/common/video_mode_select.c"
 #include "../gfx/video_views.c"
+#include "../gfx/video_screen_prefs.c"
 #if defined(HAVE_VIDEO_WINDOWS)
 #include "../gfx/video_windows.c"
 #endif
@@ -579,6 +580,12 @@ VIDEO IMAGE
 #include "../libretro-common/formats/gif/rgif.c"
 #endif
 
+#include <formats/rpdf.h>
+#if HAVE_RPDF && (defined(HAVE_MENU) || defined(HAVE_IMAGEVIEWER))
+#include "../libretro-common/formats/jbig2/rjbig2.c"
+#include "../libretro-common/formats/jpeg2000/rjp2.c"
+#include "../libretro-common/formats/pdf/rpdf.c"
+#endif
 #ifdef HAVE_IMAGEVIEWER
 #include "../cores/libretro-imageviewer/image_core.c"
 #endif
@@ -613,11 +620,17 @@ VIDEO IMAGE
 #include "../libretro-common/formats/png/rpng_encode.c"
 #include "../libretro-common/file/rpng_file.c"
 #endif
-#ifdef HAVE_RJPEG
+#if defined(HAVE_RJPEG) \
+      || (HAVE_RPDF && (defined(HAVE_MENU) || defined(HAVE_IMAGEVIEWER)))
 #include "../libretro-common/formats/jpeg/rjpeg.c"
 #endif
 #ifdef HAVE_RBMP
 #include "../libretro-common/formats/bmp/rbmp.c"
+#endif
+#if defined(HAVE_RPNG) || defined(HAVE_RJPEG) || defined(HAVE_RBMP) \
+      || defined(HAVE_RWEBP) \
+      || (HAVE_RPDF && (defined(HAVE_MENU) || defined(HAVE_IMAGEVIEWER)))
+#include "../libretro-common/formats/image/image_cms.c"
 #endif
 #ifdef HAVE_RWEBP
 #include "../libretro-common/formats/webp/rwebp.c"
@@ -657,6 +670,21 @@ VIDEO IMAGE
 #ifdef HAVE_RMPEG1
 #include "../libretro-common/formats/mpeg1/rmpeg1_ps.c"
 #include "../libretro-common/formats/mpeg1/rmpeg1_video.c"
+#include "../libretro-common/formats/dvd/rdvd.c"
+#include "../libretro-common/formats/dvd/rdvd_decoder.c"
+#include "../libretro-common/formats/dvd/rdvd_css.c"
+#include "../libretro-common/formats/dvd/rdvd_keycheck.c"
+#include "../libretro-common/formats/dvd/rdvd_vm.c"
+#include "../libretro-common/formats/dvd/rdvd_nav.c"
+#include "../libretro-common/formats/dvd/rdvd_overlay.c"
+#include "../libretro-common/streams/rdvd_css_disc.c"
+#include "../libretro-common/streams/rdvd_stream.c"
+#include "../libretro-common/streams/rdvd_vfs.c"
+#ifndef HAVE_CHEEVOS
+#include "../libretro-common/formats/cdfs/cdfs.c"
+#include "../libretro-common/streams/cdfs_file.c"
+#endif
+#include "../libretro-common/streams/rdvd_disc.c"
 #endif
 #if defined(HAVE_RVP9) || defined(HAVE_RMP4) || defined(HAVE_RWEBM)
 #include "../libretro-common/formats/image/image_hdr_blit.c"
@@ -677,6 +705,17 @@ VIDEO IMAGE
 #include "../libretro-common/formats/ac3/rac3_decode.c"
 #include "../libretro-common/formats/ac3/rac3_encode.c"
 #include "../libretro-common/formats/iec61937/iec61937.c"
+#elif defined(__MACH__) && defined(HAVE_COREAUDIO) && !TARGET_OS_IPHONE
+#include <AvailabilityMacros.h>
+#if MAC_OS_X_VERSION_MIN_REQUIRED >= 1050
+/* The Xcode unity builds do not consume the Makefile's RAC3 objects. */
+#define HAVE_COREAUDIO_AC3 1
+#include "../libretro-common/formats/ac3/rac3_frame.c"
+#include "../libretro-common/formats/ac3/rac3_encode.c"
+#define put16 coreaudio_iec61937_put16
+#include "../libretro-common/formats/iec61937/iec61937.c"
+#undef put16
+#endif
 #endif
 
 #ifdef HAVE_RLPCM
@@ -685,6 +724,9 @@ VIDEO IMAGE
 
 #ifdef HAVE_RDTS
 #include "../libretro-common/formats/dts/rdts.c"
+#endif
+#ifdef HAVE_RDTS_DECODER
+#include "../libretro-common/formats/dts/rdts_decode.c"
 #endif
 
 #ifdef HAVE_RWAV
@@ -957,6 +999,11 @@ INPUT
 
 #ifdef HAVE_OVERLAY
 #include "../led/drivers/led_overlay.c"
+#include "../input/overlay_v2_builtin.c"
+#include "../input/overlay_v2_art.c"
+#ifdef HAVE_MENU
+#include "../input/overlay_editor.c"
+#endif
 #include "../tasks/task_overlay.c"
 #endif
 
@@ -1157,10 +1204,13 @@ FIFO BUFFER
 ============================================================ */
 #include "../libretro-common/queues/fifo_queue.c"
 #include "../libretro-common/queues/retro_spsc.c"
-/* Native Windows audio workers also need rthreads and eventcounts. */
-#if defined(HAVE_THREADS) || (defined(_WIN32) && !defined(_XBOX) \
+/* Native audio workers and V4L2 capture may need synchronization
+ * even when frontend threading is disabled. */
+#if defined(HAVE_THREADS) || (defined(HAVE_VIDEOPROCESSOR) && defined(HAVE_ALSA)) \
+      || (defined(_WIN32) && !defined(_XBOX) \
       && (defined(HAVE_DSOUND) || defined(HAVE_XAUDIO) || defined(HAVE_WAVEOUT) \
       || defined(HAVE_ASIO)))
+#define GRIFFIN_NEEDS_RTHREADS
 #include "../libretro-common/rthreads/retro_eventcount.c"
 #endif
 #if defined(HAVE_THREADS)
@@ -1392,6 +1442,8 @@ DRIVERS
 #include "../gfx/gfx_display.c"
 #include "../gfx/gfx_instrument.c"
 #include "../gfx/gfx_surface.c"
+#include "../gfx/video_screen_images.c"
+#include "../gfx/video_screen_shaders.c"
 #include "../gfx/gfx_thumbnail.c"
 #include "../gfx/gfx_thumbnail_match.c"
 #include "../gfx/gfx_thumbnail_results.c"
@@ -1504,10 +1556,16 @@ CORES
 #include "../gfx/gfx_music_player.c"
 #include "../gfx/gfx_music_gpu.c"
 #endif
-#ifdef HAVE_FFMPEG
+#ifdef HAVE_FFMPEG_CORE
 #include "../cores/libretro-ffmpeg/ffmpeg_core.c"
 #endif
 
+#ifdef HAVE_RDVDPLAYER
+#include "../libretro-common/media/dvd_media.c"
+#endif
+#ifdef HAVE_MENU_DVD
+#include "../gfx/gfx_dvd_player.c"
+#endif
 #ifdef HAVE_WEBMPLAYER
 #include "../cores/libretro-media/media_core.c"
 #endif
@@ -1527,10 +1585,10 @@ FILE
 #include "../libretro-common/file/file_path_io.c"
 #include "../file_path_special.c"
 #include "../libretro-common/lists/dir_list.c"
+#include "../libretro-common/lists/retro_msort.c"
 #include "../libretro-common/lists/string_list.c"
-#include "../libretro-common/lists/nested_list.c"
 #include "../libretro-common/memory/mempool.c"
-#include "../libretro-common/lists/file_list.c"
+#include "../menu/menu_rows.c"
 #include "../libretro-common/file/retro_dirent.c"
 #include "../libretro-common/file/file_watch.c"
 #include "../libretro-common/streams/file_stream.c"
@@ -1578,6 +1636,8 @@ FRONTEND
 ============================================================ */
 
 #include "../frontend/frontend_driver.c"
+#include "../frontend/clipboard.c"
+#include "../frontend/drivers/clipboard_desktop.c"
 
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
 #include "../frontend/drivers/platform_win32.c"
@@ -1678,12 +1738,14 @@ RETROARCH
 #include "../retroarch.c"
 #include "../runloop.c"
 #include "../core_instance.c"
-#include "../core_session.c"
 #ifdef HAVE_LINK
 /* macOS CarbonCore declares crash; libco's amd64.c defines its own */
 #define crash libco_crash
 #include "../libretro-common/libco/libco.c"
 #undef crash
+#endif
+#include "../core_session.c"
+#ifdef HAVE_LINK
 #include "../libretro-common/link/link_bus.c"
 #include "../libretro-common/link/link_sched.c"
 #include "../core_session_bus.c"
@@ -1701,6 +1763,8 @@ RETROARCH
 #include "../ui/companion/companion_core.c"
 #include "../ui/companion/companion_thumbs.c"
 #include "../ui/companion/companion_dock.c"
+#include "../ui/companion/companion_controls.c"
+#include "../ui/companion/companion_cheats.c"
 #endif
 #include "../libretro-common/queues/task_queue.c"
 
@@ -1852,9 +1916,7 @@ THREAD
 #include "../frontend/thread_elevation/rtkit.c"
 #include "../frontend/thread_elevation/eevdf.c"
 #endif
-#elif defined(_WIN32) && !defined(_XBOX) \
-      && (defined(HAVE_DSOUND) || defined(HAVE_XAUDIO) || defined(HAVE_WAVEOUT) \
-      || defined(HAVE_ASIO))
+#elif defined(GRIFFIN_NEEDS_RTHREADS)
 #include "../libretro-common/rthreads/rthreads.c"
 #endif
 
@@ -1980,12 +2042,15 @@ MENU
 #include "../menu/menu_driver.c"
 #include "../menu/menu_timedate.c"
 #include "../libretro-common/formats/subtitle/rsubtitle_vtt.c"
+#include "../libretro-common/formats/subtitle/rsubtitle_ass.c"
 #include "../libretro-common/formats/subtitle/rsubtitle_srt.c"
 #include "../tasks/task_subtitle.c"
 #include "../gfx/gfx_media_subtitle.c"
 #include "../menu/menu_media_controls.c"
 #include "../menu/menu_media_browser.c"
+#ifndef GRIFFIN_SPLIT_MENU
 #include "../menu/menu_setting.c"
+#endif
 #if defined(HAVE_MATERIALUI) || defined(HAVE_XMB) || defined(HAVE_OZONE)
 #include "../menu/menu_screensaver.c"
 #endif
@@ -2015,16 +2080,22 @@ MENU
 #endif
 #endif
 
-#ifdef HAVE_RGUI
+#if defined(HAVE_RGUI) || (defined(HAVE_PIX16) && defined(HAVE_LANGEXTRA))
 #include "../menu/drivers/rgui_bitmapfont.c"
+#endif
+#if defined(HAVE_RGUI) && !defined(GRIFFIN_SPLIT_MENU)
 #include "../menu/drivers/rgui.c"
 #endif
 
-#ifdef HAVE_XMB
+#if defined(HAVE_XMB) && !defined(GRIFFIN_SPLIT_MENU)
 #include "../menu/drivers/xmb.c"
 #endif
 
-#ifdef HAVE_OZONE
+#ifdef HAVE_PIX16
+#include "../menu/drivers/pix16.c"
+#endif
+
+#if defined(HAVE_OZONE) && !defined(GRIFFIN_SPLIT_MENU)
 #include "../menu/drivers/ozone.c"
 #endif
 

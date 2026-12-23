@@ -68,7 +68,7 @@
 #include <boolean.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <time/rtime.h>
 #include <queues/task_queue.h>
 #include <streams/file_stream.h>
@@ -189,7 +189,7 @@ static void push_core_settings(void)
    pump(3);
 }
 
-static file_list_t *selection_buf(void)
+static menu_rows_t *selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -199,7 +199,7 @@ static file_list_t *selection_buf(void)
 /* The row a choice is on, in the list as it is now */
 static size_t row(enum msg_hash_enums label)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    const char *want = msg_hash_to_str(label);
    size_t i;
    for (i = 0; buf && i < buf->size; i++)
@@ -1512,8 +1512,8 @@ static void lane_replaced(void)
    held.y = 0;
 }
 
-/* An open Cancel/OK confirm is answered first: Cancel and OK with
- * nothing highlighted, Left and Right ignored, then the warning */
+/* An open Cancel/OK confirm is answered first: Cancel and OK with OK
+ * highlighted, Left and Right moving between them, then the warning */
 static void lane_classic(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -1523,10 +1523,10 @@ static void lane_classic(void)
    push_core_settings();
    ok_on(row(MENU_ENUM_LABEL_CORE_SIGNATURE_CHECK));
    b = box();
-   CHECK(   b.classic && b.count == 2 && b.highlight == -1
+   CHECK(   b.classic && b.count == 2 && b.highlight == 1
          && b.label[0] == (unsigned)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL
          && b.label[1] == (unsigned)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK,
-         "classic: the turn-off confirm isn't Cancel and OK, nothing highlighted");
+         "classic: the turn-off confirm isn't Cancel and OK, OK highlighted");
    CHECK(icons(2, MENU_DIALOG_ICON_CANCEL, MENU_DIALOG_ICON_OK, 0),
          "classic: Cancel and OK lack their icons");
    /* A confirm set over another starts with nothing under the pointer */
@@ -1543,8 +1543,12 @@ static void lane_classic(void)
          "classic: the warning took over an open confirm");
    answer(MENU_ACTION_RIGHT);
    CHECK(menu_st->dialog_st.confirm_cmd == CMD_EVENT_CORE_SIGNATURE_CHECK_OFF
-         && menu_st->dialog_st.button_highlight == -1,
-         "classic: Right did something on Cancel and OK");
+         && menu_st->dialog_st.button_highlight == 1,
+         "classic: Right on OK didn't stay on OK");
+   answer(MENU_ACTION_LEFT);
+   CHECK(menu_st->dialog_st.confirm_cmd == CMD_EVENT_CORE_SIGNATURE_CHECK_OFF
+         && menu_st->dialog_st.button_highlight == 0,
+         "classic: Left didn't move to Cancel, or answered the confirm");
    answer(MENU_ACTION_CANCEL);
    CHECK(core_trust_runtime_checks_on(), "classic: Back turned the checks off");
    pump(3);
@@ -1695,12 +1699,11 @@ static bool osd_queued(enum msg_hash_enums msg)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    const char *want            = msg_hash_to_str(msg);
-   msg_queue_entry_t entry;
+   const struct runloop_notice *entry;
    bool found                  = false;
-   while (msg_queue_extract(&runloop_st->msg_queue, &entry))
-      if (string_is_equal(entry.msg, want))
+   while ((entry = runloop_notice_take(&runloop_st->notices, true)))
+      if (string_is_equal(entry->msg, want))
          found = true;
-   runloop_st->msg_queue_size = 0;
    return found;
 }
 
@@ -1859,7 +1862,7 @@ static void lane_outside_load(const char *dir)
 /* The first row of an entry type, NO_ROW if none */
 static size_t row_type(unsigned type)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    size_t i;
    for (i = 0; buf && i < buf->size; i++)
       if (buf->list[i].type == type)
@@ -1948,9 +1951,9 @@ static const char *trust_row_press(enum menu_action action, bool *changed)
    core_trust_set_t *before    = core_trust_runtime_get();
    core_trust_set_t *after;
    const char *msg;
-   msg_queue_clear(&runloop_st->msg_queue);
+   runloop_st->notices.count = 0;
    act_on(row_type(MENU_SETTING_ACTION_CORE_TRUST), action);
-   msg      = msg_queue_pull(&runloop_st->msg_queue);
+   msg      = runloop_notice_frame(&runloop_st->notices);
    after    = core_trust_runtime_get();
    *changed = after != before;
    core_trust_set_put(after);
@@ -2232,9 +2235,9 @@ static void lane_store_trouble(const char *dir)
          "store trouble: the box doesn't say a newer RetroArch saved the list");
    answer(MENU_ACTION_CANCEL);
    push_core_settings();
-   msg_queue_clear(&runloop_st->msg_queue);
+   runloop_st->notices.count = 0;
    ok_on(row(MENU_ENUM_LABEL_CORE_SIGNATURE_CHECK));
-   msg = msg_queue_pull(&runloop_st->msg_queue);
+   msg = runloop_notice_frame(&runloop_st->notices);
    CHECK(msg && string_is_equal(msg, msg_hash_to_str(MSG_CORE_TRUST_NEWER)),
          "store trouble: Check Core Signatures didn't name the newer one");
    core_trust_runtime_deinit();
@@ -2332,21 +2335,21 @@ static void lane_saves_fail(const char *dir)
       memcpy(n.folder, folder, sizeof(folder));
       n.rec.build_time = 5;
       n.raise_newest   = true;
-      msg_queue_clear(&runloop_st->msg_queue);
+      runloop_st->notices.count = 0;
       CHECK(core_trust_runtime_apply(&n),
             "fixture: can't raise the newest build");
       task_queue_wait(NULL, NULL);
       CHECK(   !core_trust_runtime_can_save()
-            && !msg_queue_pull(&runloop_st->msg_queue),
+            && !runloop_notice_frame(&runloop_st->notices),
             "fixture: the save didn't fail quietly");
       push_core_page(core);
       msg = trust_row_press(MENU_ACTION_OK, &changed);
       CHECK(msg && string_is_equal(msg,
                msg_hash_to_str(MSG_CORE_TRUST_FORGOTTEN_CANT_SAVE)),
             "saves fail: Untrust didn't say it lasts for this session");
-      msg_queue_clear(&runloop_st->msg_queue);
+      runloop_st->notices.count = 0;
       task_queue_wait(NULL, NULL);
-      CHECK(!msg_queue_pull(&runloop_st->msg_queue),
+      CHECK(!runloop_notice_frame(&runloop_st->notices),
             "saves fail: Untrust's own failed save said more");
       saves_fail(false);
    }

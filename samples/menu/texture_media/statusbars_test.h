@@ -19,7 +19,7 @@ static bool media_statusbars_state(menu_media_controls_t *media, bool hidden)
     * native threaded video's snapshot on the main thread. */
    if (!native_gpu)
    {
-      menu_media_controls_frame(media);
+      menu_media_controls_frame(media, false);
       return media->view.statusbars_hidden == hidden;
    }
    return true;
@@ -32,6 +32,11 @@ static bool media_statusbars_check(struct menu_state *menu_st,
 {
    unsigned saved = config_get_ptr()->uints.media_player_statusbars;
    bool windowed_hide = config_get_ptr()->bools.media_player_statusbars_windowed_hide;
+#if defined(ANDROID) || TARGET_OS_IOS
+   bool windowed = false;
+#else
+   bool windowed = !config_get_ptr()->bools.video_fullscreen;
+#endif
    bool ok = true;
    config_get_ptr()->bools.media_player_statusbars_windowed_hide = false;
    config_get_ptr()->uints.media_player_statusbars = 1;
@@ -50,10 +55,10 @@ static bool media_statusbars_check(struct menu_state *menu_st,
    ok = media_statusbars_state(media, false) && ok;
    config_get_ptr()->bools.media_player_statusbars_windowed_hide = true;
    draw(menu_st);
-   ok = media_statusbars_state(media, !config_get_ptr()->bools.video_fullscreen) && ok;
+   ok = media_statusbars_state(media, windowed) && ok;
    menu_media_controls_action(media, MENU_ACTION_INFO, menu_st->current_time_us);
    draw(menu_st);
-   ok = media_statusbars_state(media, !config_get_ptr()->bools.video_fullscreen) && ok;
+   ok = media_statusbars_state(media, windowed) && ok;
    config_get_ptr()->bools.media_player_statusbars_windowed_hide = windowed_hide;
    config_get_ptr()->uints.media_player_statusbars = saved;
    draw(menu_st);

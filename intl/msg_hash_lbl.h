@@ -1016,6 +1016,14 @@ MSG_HASH(
    "deferred_subsystem_settings_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP,
+   "deferred_session_setup"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST,
+   "deferred_session_core_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_NETWORK_HOSTING_SETTINGS_LIST,
    "deferred_network_hosting_settings_list"
    )
@@ -1050,6 +1058,10 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_OVERLAY_LIGHTGUN_SETTINGS_LIST,
    "deferred_overlay_lightgun_settings_list"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_OVERLAY_EDITOR_LIST,
+   "deferred_overlay_editor_list"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_OVERLAY_MOUSE_SETTINGS_LIST,
@@ -1212,6 +1224,10 @@ MSG_HASH(
    "deferred_video_screen_settings_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST,
+   "deferred_video_screen_shader_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_VIDEO_DLSS_NR_SETTINGS_LIST,
    "deferred_video_dlss_nr_settings_list"
    )
@@ -1238,6 +1254,30 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY,
    "video_screen%u_display"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER,
+   "video_screen%u_corner"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE,
+   "video_screen%u_size"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY,
+   "video_screen%u_opacity"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER,
+   "video_screen%u_shader"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER,
+   "video_screen%u_filter"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER,
+   "video_screen%u_integer"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN,
@@ -1318,6 +1358,26 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_SUBSYSTEM_LOAD,
    "subsystem_load"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_SESSION_CORE,
+   "session_core"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_SESSION_ADD_ROM,
+   "session_add_rom"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_SESSION_CLEAR,
+   "session_clear"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_SESSION_START,
+   "session_start"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT,
+   "session_start_with_content"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_DISK_OPTIONS,
@@ -1662,6 +1722,10 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_MOUSE_CURSOR,
    "overlay_show_mouse_cursor"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_INPUT_OVERLAY_ALLOW_ANIMATED_IMAGES,
+   "input_overlay_allow_animated_images"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_INPUT_OVERLAY_AUTO_ROTATE,

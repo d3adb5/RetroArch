@@ -18,7 +18,7 @@ static bool media_mixed_navigation_check(struct menu_state *menu_st,
       73,69,78,68,174,66,96,130,
    };
    static char directory[DIR_MAX_LENGTH], image[PATH_MAX_LENGTH];
-   file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    FILE *file;
    bool ok = true;
    unsigned mode, direction;
@@ -29,7 +29,7 @@ static bool media_mixed_navigation_check(struct menu_state *menu_st,
    if (!file) return false;
    MIXED_CHECK("mixed image fixture writes", fwrite(png, 1, sizeof(png), file) == sizeof(png));
    fclose(file);
-   MIXED_CHECK("mixed image entry installed", file_list_append(list,
+   MIXED_CHECK("mixed image entry installed", menu_rows_append(list,
          "mixed-navigation.png", "", FILE_TYPE_IMAGEVIEWER, 0, 0));
    if (menu_st->driver_ctx->list_insert)
       menu_st->driver_ctx->list_insert(menu_st->userdata, list,
@@ -95,7 +95,7 @@ static bool media_startup_wheel_check(struct menu_state *menu_st,
       int tick;
       bool arrived = false;
       const char *name;
-      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
       size_t expected = initial + 1 - direction;
       if (expected >= list->size) return false;
       name = list->list[expected].path;
@@ -123,6 +123,25 @@ static bool media_startup_wheel_check(struct menu_state *menu_st,
             showing(menu_st->userdata));
       if (arrived) printf("startup wheel selected: %s\n", name);
       MIXED_CHECK("image startup wheel selects and displays adjacent file", arrived);
+   }
+   /* The fixture opens 02.png between 01.png and 03.png. Home must
+    * skip the parent directory even after End moved to the last row. */
+   for (direction = 0; direction < 3; direction++)
+   {
+      unsigned tick;
+      size_t expected = direction ? initial - 1 : initial + 1;
+      const char *name = direction ? "01.png" : "03.png";
+      media_history_pump(menu_st, draw, direction
+            ? MENU_ACTION_SCROLL_HOME : MENU_ACTION_SCROLL_END, 1);
+      for (tick = 0; tick < 300; tick++)
+      {
+         media_history_pump(menu_st, draw, MENU_ACTION_NOOP, 1);
+         if (showing(menu_st->userdata) && menu_st->selection_ptr == expected
+               && string_is_equal(path_basename(path(menu_st->userdata)), name))
+            break;
+         retro_sleep(1);
+      }
+      MIXED_CHECK("End, Home and repeated Home stay on images", tick < 300);
    }
    return ok;
 }

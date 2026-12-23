@@ -208,20 +208,7 @@ static gfx_ctx_proc_t gfx_ctx_wgl_get_proc_address(const char *symbol)
 #if (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)) && !defined(HAVE_OPENGLES)
 static bool wgl_has_extension(const char *ext, const char *exts)
 {
-   size_t _len;
-   if (!exts || !ext || *ext == '\0' || strchr(ext, ' '))
-      return false;
-   _len = strlen(ext);
-   {
-      const char *start;
-      for (start = exts; (start = strstr(start, ext)); start += _len)
-      {
-         if (   (start       == exts || start[-1]   == ' ')
-             && (start[_len] == ' '  || start[_len] == '\0'))
-            return true;
-      }
-   }
-   return false;
+   return string_has_token(exts, ' ', ext);
 }
 
 void create_gl_context(HWND hwnd, bool *quit)
@@ -234,6 +221,7 @@ void create_gl_context(HWND hwnd, bool *quit)
    bool debug                           = hwr->debug_context;
 #endif
    bool cached                          = false;
+   bool hw_context                      = hwr->context_type != RETRO_HW_CONTEXT_NONE;
 
 #ifdef __WINRT__
    win32_hdc                            = (HDC)(hwnd);
@@ -252,8 +240,9 @@ void create_gl_context(HWND hwnd, bool *quit)
    else
    {
       win32_hrc         = wglCreateContext(win32_hdc);
-      /* We'll create shared context later if not. */
-      if (win32_hrc && !core_context && !debug)
+      /* Menu and software frames use the window context alone. A
+       * hardware core needs its share group before rendering starts. */
+      if (win32_hrc && hw_context && !core_context && !debug)
       {
          win32_hw_hrc   = wglCreateContext(win32_hdc);
          if (win32_hw_hrc)
@@ -325,12 +314,10 @@ void create_gl_context(HWND hwnd, bool *quit)
          pcreate_context = (wglCreateContextAttribsProc)
             gfx_ctx_wgl_get_proc_address("wglCreateContextAttribsARB");
 
-      /* In order to support the core info "required_hw_api"
-       * field correctly, we should try to init the highest available
-       * version GL context possible. This means trying successively
-       * lower versions until it works, because GL has
-       * no facility for determining the highest possible
-       * supported version.
+      /* A core is given the highest version GL context there is:
+       * successively lower versions are tried until one works,
+       * because GL has no facility for determining the highest
+       * possible supported version.
        */
       if (pcreate_context)
       {
@@ -368,7 +355,7 @@ void create_gl_context(HWND hwnd, bool *quit)
                   break;
                }
 
-               if (wgl_flags & WGL_FLAG_USE_HW_CTX)
+               if (hw_context && (wgl_flags & WGL_FLAG_USE_HW_CTX))
                {
                   win32_hw_hrc = pcreate_context(win32_hdc, context, attribs);
 

@@ -58,12 +58,6 @@ bool retroarch_override_setting_is_set(unsigned enum_idx, void *data)
    return false;
 }
 
-struct string_list *dir_list_new_special(const char *input_dir,
-      enum dir_list_type type, const char *filter, bool show_hidden_files)
-{
-   (void)input_dir; (void)type; (void)filter; (void)show_hidden_files;
-   return NULL;
-}
 
 void ui_companion_driver_notify_refresh(void) { }
 
@@ -89,6 +83,7 @@ static void check(const char *dir, const char *what, const char *keys,
       return;
    }
    fputs("display_name = \"Test\"\n", f);
+   fputs("supported_extensions = \"bin|cue|iso\"\n", f);
    fputs(keys, f);
    fclose(f);
 
@@ -97,6 +92,14 @@ static void check(const char *dir, const char *what, const char *keys,
       printf("FAIL %s: info file not read\n", what);
       failures++;
       return;
+   }
+
+   if (     !info.supported_extensions
+         || strcmp(info.supported_extensions, "bin|cue|iso")
+         || info.supported_extensions_len != sizeof("bin|cue|iso") - 1)
+   {
+      printf("FAIL %s: extension string or cached length\n", what);
+      failures++;
    }
 
    got = info.system_name;

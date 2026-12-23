@@ -538,6 +538,11 @@ typedef struct audio_driver
     * priming put there and the queue moves it, not adds to it; and
     * write_avail() keeps meaning what it did. */
    size_t (*set_pass_bytes)(void *data, size_t bytes);
+   /* write_end always accepts every whole frame committed within a lend. */
+   bool lend_complete;
+   /* After a short or failed write_end, the producer may still read
+    * the unaccepted suffix until the next driver call. */
+   bool lend_tail_readable;
 } audio_driver_t;
 
 /* What a driver's device-clock word holds until it has an estimate.
@@ -550,6 +555,7 @@ typedef struct audio_driver
  * driver opening a device reads this; a driver without the layout
  * hook is not asked. */
 uint32_t audio_driver_requested_layout(void);
+uint32_t audio_driver_layout_of_setting(unsigned value);
 
 /* Netplay's gate on the float batch entry; see
  * audio_driver_set_float_gate(). */
@@ -608,7 +614,7 @@ typedef struct
    /* Taken out of record_tap, not yet past the passes that saw it. */
    struct record_audio_tap *record_tap_detached;
 #endif
-   struct string_list *devices_list;
+   struct audio_device_list *devices_list;
    /* The driver whose device_list_new built devices_list, so that its
     * device_list_free is the one that releases it - not whichever
     * driver is configured or running when the list is next rebuilt. */
@@ -704,12 +710,9 @@ typedef struct
    int16_t *arena_int16;                                 /* ptr alignment */
    float   *arena_float;                                 /* ptr alignment */
    /* Native-format frames from one producer to the audio consumer.
-    * pipe_scratch is the consumer bounce buffer; pipe_conv is producer
-    * conversion staging. Both live in pipe_arena. */
+    * pipe_scratch points to the consumer buffer in pipe_arena. */
    retro_spsc_t pipe_ring;
    uint8_t *pipe_scratch;
-   uint8_t *pipe_conv;
-   /* Both in pipe_arena, each a pass at the widest frame the ring can carry. */
    void    *pipe_arena;
    /* Written once by the wrapper thread as it leaves its loop, read by
     * the producer's wait. Its own field, not a bit in flags: the main
@@ -907,6 +910,7 @@ typedef struct
     * setting cannot reach and the part that differs most between
     * devices. */
    size_t device_latency_frames;
+   size_t device_period_frames; /* Shared PCM service period; zero if unknown. */
    size_t data_ptr;
    size_t sample_out_cap;               /* int16 samples at sample_out */
    /* pipe_ring's head and request sequences when sample_out was lent;
@@ -947,6 +951,8 @@ typedef struct
     * once a frame on the main thread with no audio lock held; see
     * audio_driver_take_reinit_request(). */
    retro_atomic_int_t reinit_request;
+   /* Main-thread deadline while reconnecting a lost PipeWire daemon. */
+   retro_time_t pipewire_retry_at;
    /* Odd while a holder of the state lock - a pass - runs. */
    retro_atomic_int_t pass_seq;
    /* The last flush's core format, for the mixer off the flush's thread. */
@@ -984,7 +990,7 @@ typedef struct
    retro_time_t last_flush_time;
    /* Exponential moving averages of the flush interval and of the
     * interval its audio takes at 1.0x */
-   retro_time_t avg_flush_delta;
+   double avg_flush_delta;
    double avg_expected_delta;
 
    /* The menu's silence at Menu Frame Rate 'Display Rate' is measured
@@ -1198,6 +1204,8 @@ typedef struct
        * - when it was not, res[] was leaked. NULL on the int16 path,
        * which frees through resampler_int16_free. */
       const retro_resampler_t *res_drv;
+      struct audio_record_source *render_source; /* consumer span, only during flush */
+      bool      read_int16;      /* format of this flush, including borrowed PCM */
       bool      res_int16;       /* which kind res[] holds */
       bool      bypassed;
       float    *in_f;            /* frames * channels, interleaved, this batch */
@@ -1225,11 +1233,9 @@ typedef struct
    /* Headphones on a stereo device: the stereo mix is widened to a
     * virtual 5.1 by the upmix and rendered back to two ears by the
     * binaural stage, so the rears are behind the listener. On when
-    * the setting is and the device is stereo; the render lands in
-    * upmix_buf's second half. */
+    * the setting is and the device is stereo. */
    bool             virtualize;
    audio_binaural_t binaural;
-   float           *virt_buf;      /* frames * 6 floats, the virtual 5.1 */
    /* Keep existing hot audio fields together when adding transport state. */
    audio_pipeline_layout_t pipe_layouts;
    /* Consumer-owned view into output scratch until a short write completes. */
@@ -1323,10 +1329,12 @@ typedef struct
     * is stereo; each console adds at its own cursor. float: a float
     * core is not rounded to 16 bits, nor the sum converted again on its
     * way to the resampler */
-   float *session_mix;
+   float *session_mix_storage; /* allocation base */
+   float *session_mix;         /* first queued stereo frame */
    size_t session_mix_frames;
    /* Frames allocated; only grows, so a rate change back costs nothing */
    size_t session_mix_capacity;
+   size_t session_mix_used; /* frames initialized by a console or a silent skip */
    size_t session_cursor[AUDIO_SESSION_CONSOLES];
    unsigned session_consoles;
    /* bit k: console k is not heard */
@@ -1339,6 +1347,9 @@ bool audio_driver_enable_callback(void);
 
 bool audio_driver_disable_callback(void);
 
+#ifdef HAVE_AUDIOMIXER
+enum audio_mixer_type audio_driver_mixer_type_for_extension(const char *ext);
+#endif
 bool audio_driver_mixer_extension_supported(const char *ext);
 
 void audio_driver_dsp_filter_free(void);
@@ -1365,7 +1376,9 @@ unsigned audio_driver_device_block_frames(void);
  * initialised, so a driver that reports one calls this after each init
  * or reinit, and again if the device changes it. */
 void audio_driver_set_device_latency(size_t frames);
+void audio_driver_set_device_period(size_t frames);
 
+const char *audio_driver_step_device(const char *current, bool next);
 bool audio_driver_get_devices_list(void **ptr);
 
 void audio_driver_setup_rewind(void);

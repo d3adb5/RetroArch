@@ -24,6 +24,7 @@
 #include <boolean.h>
 #include <retro_inline.h>
 #include <retro_common_api.h>
+#include "subsystem_paths.h"
 #include <libretro.h>
 #include <dynamic/dylib.h>
 #include <queues/message_queue.h>
@@ -154,6 +155,41 @@ void runloop_core_options_save(void);
 void runloop_is_inited_clear(void);
 bool runloop_is_inited(void);
 
+/* Appends ": <date>", the slot's save state modification time, or
+ * nothing for an empty slot. Main thread. */
+size_t runloop_state_slot_append_date(
+      char *s, size_t len, const char *name_savestate, int state_slot,
+      const settings_t *settings);
+
+/* Writes ": <date>", the modification time of the state at @path, at
+ * @s; nothing and 0 when there is no file. Not kept: for a list. */
+size_t runloop_state_path_append_date(char *s, size_t len,
+      const char *path, const settings_t *settings);
+
+/* The same for a modification time already read, e.g. by
+ * command_event_savestate_slot_mtimes(). */
+size_t runloop_state_mtime_append_date(char *s, size_t len,
+      int64_t mtime, const settings_t *settings);
+
+/* Every slot's modification time, -1 (Auto) to @count - 1, at
+ * [slot + 1], 0 for an empty slot; @found is how many have a file.
+ * Lent, not copied: valid until the next call. The state folder is
+ * walked again only after a state was written or deleted, the state
+ * name changed or more slots are asked for. Main thread. */
+const int64_t *runloop_state_slot_mtimes(const char *name_savestate,
+      int count, size_t *found);
+
+/* Whether the last folder walk of runloop_state_slot_mtimes() saw
+ * @state_slot's thumbnail, in *@present; false when that walk is no
+ * longer current for this state name or did not cover the slot, so
+ * only the disk can say. No disk access. Main thread. */
+bool runloop_state_slot_thumbnail_known(const char *name_savestate,
+      int state_slot, bool *present);
+
+/* A save state file was written or deleted: the dates
+ * runloop_state_slot_append_date() keeps are read again. Any thread. */
+void runloop_savestate_files_changed(void);
+
 /* Contains the current retro_fastforwarding_override
  * parameters along with any pending updates triggered
  * by RETRO_ENVIRONMENT_SET_FASTFORWARDING_OVERRIDE */
@@ -169,7 +205,7 @@ typedef struct
    unsigned priority;
    float duration;
    char str[128];
-   bool set;
+   uint8_t len; /* Stored bytes, zero when inactive */
 } runloop_core_status_msg_t;
 
 /* Contains all callbacks associated with
@@ -226,6 +262,25 @@ typedef struct runloop_console_save
    char savefile_dir[DIR_MAX_LENGTH];
    char save_root[DIR_MAX_LENGTH];
 } runloop_console_save_t;
+
+/* The legacy OSD shows 255 bytes; promotion to a widget accepts 1023. */
+#define RUNLOOP_NOTICE_CAPACITY 8
+struct runloop_notice
+{
+   char msg[1024];
+   size_t len;
+   unsigned duration;
+   unsigned priority;
+   enum message_queue_category category;
+};
+
+struct runloop_notices
+{
+   struct runloop_notice *entries;
+   /* Active indices form a max-heap. The unused tail holds free indices. */
+   uint8_t order[RUNLOOP_NOTICE_CAPACITY];
+   unsigned count;
+};
 
 struct runloop
 {
@@ -312,7 +367,8 @@ struct runloop
     * other consoles get too */
    retro_usec_t consoles_frame_time;             /* int64_t alignment */
 #endif
-   retro_ctx_load_content_info_t *load_content_info;
+   const struct retro_game_info *secondary_game_info;
+   bool secondary_load_with_info;
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
    char    *secondary_library_path;
 #endif
@@ -331,10 +387,10 @@ struct runloop
 #endif
    struct retro_perf_counter *perf_counters_libretro[MAX_COUNTERS];
    bool    *load_no_content_hook;
-   struct string_list *subsystem_fullpaths;
+   struct subsystem_paths *subsystem_fullpaths;
    struct retro_subsystem_info subsystem_data[SUBSYSTEM_MAX_SUBSYSTEMS];
    struct retro_callbacks retro_ctx;                     /* ptr alignment */
-   msg_queue_t msg_queue;                                /* ptr alignment */
+   struct runloop_notices notices;
    /* Messages pushed off the main thread wait here until the main
     * thread's iterate drains them: the push itself renders widgets and
     * reads settings, which are the main thread's. A lock-free stack -
@@ -378,7 +434,6 @@ struct runloop
    dylib_t secondary_lib_handle;                         /* ptr alignment */
 #endif
 #endif
-   size_t msg_queue_size;
    /* The thread runloop_msg_queue_init() ran on: everything else is a
     * worker to the message push. */
    uintptr_t msg_queue_main_id;
@@ -473,9 +528,10 @@ struct runloop
     * presents the last frame and runs nothing else until it is through.
     * Main-thread only. */
    bool quit_pending;
-   /* The core running behind the menu was not due a frame this
-    * iteration (see menu_core_due_ns), so nothing that counts the
-    * core's frames - achievements - steps either. Main thread only. */
+   /* The core running behind the menu did not advance this iteration:
+    * not due a frame (see menu_core_due_ns) or core_run() ran nothing,
+    * so nothing that counts the core's frames - achievements - steps
+    * either. Main thread only. */
    bool menu_core_skipped;
    /* The core uses a tracking headset: a tracked map was accepted or it
     * asked for a pose. It is sampled before each run until it unloads. */
@@ -1106,6 +1162,15 @@ void runloop_msg_queue_drain_deferred(void);
 
 RETRO_BEGIN_DECLS
 
+bool runloop_notices_init(struct runloop_notices *notices);
+void runloop_notices_deinit(struct runloop_notices *notices);
+/* Borrowed until the next push or teardown. A frame consumes one unit
+ * of duration; a widget takes the whole notice in a single call. */
+const struct runloop_notice *runloop_notice_take(struct runloop_notices *notices,
+      bool whole);
+const char *runloop_notice_frame(struct runloop_notices *notices);
+
+
 void runloop_path_fill_names(void);
 
 /**
@@ -1371,7 +1436,7 @@ bool runloop_savestate_exists(int slot);
 
 bool runloop_savestate_name_exists(const char *name_savestate, int slot);
 
-bool runloop_savestate_name_slot_path(char *s, size_t len,
+size_t runloop_savestate_name_slot_path(char *s, size_t len,
       const char *name_savestate, int state_slot);
 
 /* Where @content_path's states would be named, as a load resolves
@@ -1385,7 +1450,7 @@ void runloop_state_free(runloop_state_t *runloop_st);
 
 void runloop_path_set_redirect(settings_t *settings, const char *a, const char *b);
 
-void runloop_path_set_special(char **argv, unsigned num_content);
+void runloop_path_set_special(const char *const *argv, unsigned num_content);
 
 void runloop_path_set_session_names(const char *const *roms,
       unsigned count);

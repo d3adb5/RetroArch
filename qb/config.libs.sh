@@ -242,16 +242,19 @@ fi
 
 # Link sessions need a libco backend that builds and runs here
 link_backend='#if defined(__amd64__)
+#elif (defined(__powerpc64__) || defined(_ARCH_PPC64)) && defined(_CALL_ELF) && _CALL_ELF == 2
 #elif defined(__i386__) || defined(_ARCH_PPC)
 #if defined(__OpenBSD__) || defined(__NetBSD__)
 #error x86.c and ppc.c make their code writable and executable, which W^X refuses
-#elif defined(_CALL_ELF) && _CALL_ELF == 2
-#error ppc.c calls through function descriptors, which ELFv2 has none of
 #endif
-#elif defined(__arm__) && defined(__ARM_FP)
-#error armeabi.c keeps no VFP registers
-#elif defined(__aarch64__) || defined(__mips__) || defined(__arm__)
-#ifndef __APPLE__
+#elif defined(__riscv) && __riscv_xlen == 64
+#elif defined(__s390x__) || defined(__loongarch_lp64)
+#elif defined(__arm__) || defined(__ARM_EABI__)
+#if !defined(__APPLE__) && !defined(__FreeBSD__) && !defined(__NetBSD__) && !defined(__OpenBSD__)
+#include <malloc.h>
+#endif
+#elif defined(__aarch64__) || defined(__mips__)
+#if !defined(__APPLE__) && !defined(__OpenBSD__)
 #include <malloc.h>
 #endif
 #else
@@ -828,6 +831,7 @@ if [ "$HAVE_FFMPEG" != 'no' ]; then
 else
    HAVE_FFMPEG='no'
 fi
+check_enabled FFMPEG FFMPEG_CORE 'the built-in FFmpeg core' 'FFmpeg is' false
 
 if [ "$OS" != 'Win32' ]; then
    check_lib '' DYNAMIC "$DYLIB" dlopen
@@ -1007,6 +1011,7 @@ if [ "$HAVE_MENU" != 'no' ]; then
          if [ "$HAVE_CACA" != 'yes' ] && [ "$HAVE_SIXEL" != 'yes' ] &&
             [ "$HAVE_SDL" != 'yes' ] && [ "$HAVE_SDL2" != 'yes' ]; then
             add_opt RGUI no
+            add_opt PIX16 no
          fi
          add_opt MATERIALUI no
          add_opt OZONE no
@@ -1151,6 +1156,8 @@ fi
 case "$ARCHITECTURE_NAME:${CROSS_COMPILE:-}" in
    'Power Macintosh:'*|*:powerpc*-apple-darwin*)
       HAVE_OPENGL_CORE='no'
+      # pix16 pushes the binary past the range of PowerPC branches
+      HAVE_PIX16='no'
       ;;
 esac
 

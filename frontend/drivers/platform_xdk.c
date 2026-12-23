@@ -29,7 +29,7 @@
 #endif
 
 #ifndef IS_SALAMANDER
-#include <lists/file_list.h>
+#include "../../menu/menu_rows.h"
 #endif
 #include <retro_miscellaneous.h>
 #include <string/stdstring.h>
@@ -1354,7 +1354,7 @@ enum frontend_architecture frontend_xdk_get_arch(void)
 static int frontend_xdk_parse_drive_list(void *data, bool load_content)
 {
 #ifndef IS_SALAMANDER
-   file_list_t *list = (file_list_t*)data;
+   menu_rows_t *list = (menu_rows_t*)data;
    enum msg_hash_enums enum_idx = load_content ?
       MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR :
       MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY;
@@ -1397,6 +1397,21 @@ static int frontend_xdk_parse_drive_list(void *data, bool load_content)
    return 0;
 }
 
+static const char *frontend_xdk_core_name(bool salamander)
+{
+#ifdef HAVE_DYNAMIC
+   return salamander ? NULL : "dll";
+#else
+#if defined(_XBOX1)
+   return salamander ? "default.xbe" : "xbe";
+#elif defined(_XBOX360)
+   return salamander ? "default.xex" : "xex";
+#else
+   return NULL;
+#endif
+#endif
+}
+
 frontend_ctx_driver_t frontend_ctx_xdk = {
    frontend_xdk_get_environment_settings,/* env_settings */
    frontend_xdk_init,            /* init   */
@@ -1432,5 +1447,8 @@ frontend_ctx_driver_t frontend_ctx_xdk = {
    NULL,                         /* set_gamemode */
    NULL, /* get_display_type */
    "xdk",                        /* ident */
-   NULL                          /* get_video_driver */
+   NULL,                          /* get_video_driver */
+   NULL, /* root_in_drive_list */
+   NULL, /* set_power_plan */
+   frontend_xdk_core_name
 };

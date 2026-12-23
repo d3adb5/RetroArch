@@ -17,6 +17,12 @@
 
 #define WIN32_LEAN_AND_MEAN
 
+/* Snapshot the actual target before requesting newer SDK declarations. */
+#if defined(HAVE_MTP_WIN32) && ((defined(_WIN32_WINNT) && _WIN32_WINNT < 0x0501) \
+      || (defined(WINVER) && WINVER < 0x0501))
+#undef HAVE_MTP_WIN32
+#endif
+
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601 /* Windows 7 */
 #endif
@@ -103,6 +109,7 @@ typedef char win32_dwm_timing_info_size_check[
 #include <wchar.h>
 
 #include <retro_miscellaneous.h>
+#include <compat/strl.h>
 #include <string/stdstring.h>
 #include <retro_atomic.h>
 #include <retro_timers.h>
@@ -142,7 +149,6 @@ typedef char win32_dwm_timing_info_size_check[
 #endif
 #include "../../runloop.h"
 #include "../../audio/audio_driver.h"
-#include "../../tasks/task_content.h"
 #include "../../tasks/tasks_internal.h"
 #include "../../core_info.h"
 #include "../../ui/drivers/ui_win32.h"
@@ -156,6 +162,9 @@ typedef char win32_dwm_timing_info_size_check[
 
 #ifdef HAVE_MENU
 #include "../../menu/menu_driver.h"
+#if !defined(__WINRT__)
+#include "win32_text_drop.h"
+#endif
 #endif
 
 #include <encodings/utf.h>
@@ -1204,7 +1213,7 @@ static LRESULT CALLBACK wnd_proc_common(
          }
          break;
       case WM_DROPFILES:
-         win32_drag_query_file(hwnd, wparam);
+         win32_drag_query_file(hwnd, wparam, NULL);
          DragFinish((HDROP)wparam);
          break;
       case WM_CHAR:
@@ -1340,43 +1349,13 @@ static LRESULT CALLBACK wnd_proc_common(
                (win32_browser_thread_data_t *)lparam;
             if (td)
             {
-               content_ctx_info_t content_info;
                settings_t      *settings = config_get_ptr();
                video_driver_state_t *video_st = video_state_get_ptr();
 
                switch (td->mode)
                {
                   case WIN32_BROWSER_MODE_LOAD_CORE:
-#ifdef HAVE_CORE_LOAD_CHECK
-                     if (task_content_warning_waits(td->path))
-                        break;
-#endif
-                     content_info.argc        = 0;
-                     content_info.argv        = NULL;
-                     content_info.args        = NULL;
-                     content_info.environ_get = NULL;
-                     if (task_push_load_new_core(
-                              td->path, NULL,
-                              &content_info,
-                              CORE_TYPE_PLAIN,
-                              NULL, NULL))
-                     {
-#ifdef HAVE_MENU
-                        /* Force the main menu to rebuild so that entries
-                         * which depend on a loaded core (Start Core for
-                         * contentless cores, Unload Core, etc.) appear
-                         * on the fly instead of only after the next
-                         * user-driven menu interaction. */
-                        struct menu_state *menu_st = menu_state_get_ptr();
-                        menu_st->flags            |=
-                              MENU_ST_FLAG_ENTRIES_NEED_REFRESH
-                            | MENU_ST_FLAG_PREVENT_POPULATE;
-#endif
-                     }
-#ifdef HAVE_CORE_LOAD_CHECK
-                     else
-                        task_content_park_core_load(td->path);
-#endif
+                     win32_load_core_from_gui(td->path);
                      break;
                   case WIN32_BROWSER_MODE_LOAD_CONTENT:
                      win32_load_content_from_gui(td->path);
@@ -1902,6 +1881,10 @@ LRESULT CALLBACK win32_window_proc(HWND hwnd, UINT message,
     * driver are the next driver's, and what the desktop sends a
     * window on its way out (its size, position, activation and focus)
     * is none of theirs. */
+#if defined(HAVE_MENU) && !defined(_XBOX) && !defined(__WINRT__)
+   if (message == WM_DESTROY)
+      win32_text_drop_sync(hwnd, false);
+#endif
    if (hwnd == win32_retiring_hwnd)
       return DefWindowProc(hwnd, message, wparam, lparam);
 
@@ -1913,6 +1896,10 @@ LRESULT CALLBACK win32_window_proc(HWND hwnd, UINT message,
    }
 #endif
 
+#if defined(HAVE_MENU) && !defined(_XBOX) && !defined(__WINRT__)
+   if (message == WM_CREATE)
+      win32_text_drop_sync(hwnd, true);
+#endif
    if (message == WIN32_WM_TEXT_ENTRY)
    {
       win32_ime_sync(hwnd);
@@ -2305,13 +2292,6 @@ static bool win32_window_create(void *data, unsigned style,
    bool    window_save_positions = settings->bools.video_window_save_positions;
    unsigned    user_width        = width;
    unsigned    user_height       = height;
-   const char *new_label         = msg_hash_to_str(MSG_PROGRAM);
-#ifdef LEGACY_WIN32
-   char *title_local             = utf8_to_local_string_alloc(new_label);
-#else
-   wchar_t *title_local          = utf8_to_utf16_string_alloc(new_label);
-#endif
-
    bool        reused            = false;
 
    if (window_save_positions && !fullscreen)
@@ -2332,7 +2312,6 @@ static bool win32_window_create(void *data, unsigned style,
 
       reused          = true;
       win32_wnd_taken = true;
-      free(title_local);
 
       /* A window minimised has no client area, and the driver makes
        * its surface for the one it finds below (a Vulkan swapchain is
@@ -2374,23 +2353,30 @@ static bool win32_window_create(void *data, unsigned style,
    else
    {
 #ifdef LEGACY_WIN32
-   main_window.hwnd              = CreateWindowEx(0,
-         "RetroArch", title_local,
+      char title_buf[128];
+      char *title_local = utf8_to_local_string_buf_or_alloc(msg_hash_to_str(MSG_PROGRAM),
+            title_buf, sizeof(title_buf));
+      main_window.hwnd = CreateWindowEx(0,
+            "RetroArch", title_local,
 #else
-   main_window.hwnd              = CreateWindowExW(0,
-         L"RetroArch", title_local,
+      wchar_t title_buf[128];
+      wchar_t *title_local = utf8_to_utf16_string_buf_or_alloc(msg_hash_to_str(MSG_PROGRAM),
+            title_buf, ARRAY_SIZE(title_buf));
+      main_window.hwnd = CreateWindowExW(0,
+            L"RetroArch", title_local,
 #endif
-         style,
-         fullscreen ? mon_rect->left
-            : (g_win32->pos_set ? VIDEO_POS_X(g_win32->pos)
-                                : CW_USEDEFAULT),
-         fullscreen ? mon_rect->top
-            : (g_win32->pos_set ? VIDEO_POS_Y(g_win32->pos)
-                                : CW_USEDEFAULT),
-         user_width,
-         user_height,
-         NULL, NULL, NULL, data);
-   free(title_local);
+            style,
+            fullscreen ? mon_rect->left
+               : (g_win32->pos_set ? VIDEO_POS_X(g_win32->pos)
+                                   : CW_USEDEFAULT),
+            fullscreen ? mon_rect->top
+               : (g_win32->pos_set ? VIDEO_POS_Y(g_win32->pos)
+                                   : CW_USEDEFAULT),
+            user_width,
+            user_height,
+            NULL, NULL, NULL, data);
+      if (title_local != title_buf)
+         free(title_local);
    }
    if (!main_window.hwnd)
       return false;
@@ -2432,6 +2418,7 @@ static bool win32_window_create(void *data, unsigned style,
 
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(__WINRT__)
 #define WIN32_VIDEO_WINDOW_CLASS "RetroArch Screen"
+#define WIN32_VIDEO_WINDOW_CLASS_W L"RetroArch Screen"
 /* The property an open one has */
 #define WIN32_VIDEO_WINDOW_OPEN  "RetroArch Screen open"
 #define WIN32_VIDEO_WINDOW_STYLE (WS_OVERLAPPEDWINDOW | WS_CLIPSIBLINGS \
@@ -3048,6 +3035,11 @@ bool win32_video_window_create(void *owner,
       const video_window_request_t *request, video_window_native_t *window)
 {
    char title[64];
+#ifdef LEGACY_WIN32
+   char title_buf[sizeof(title)], *title_local;
+#else
+   wchar_t title_buf[sizeof(title)], *title_local;
+#endif
    RECT rect, client;
    POINT origin;
    win32_video_window_t *state;
@@ -3092,15 +3084,23 @@ bool win32_video_window_create(void *owner,
    window->configured    = true;
 
    win32_video_window_place(&request->settings, NULL, &rect);
-   snprintf(title, sizeof(title), "RetroArch - Screen %u",
-         video_window_title_screen(request) + 1);
-   if (!(state->hwnd = CreateWindowEx(0, WIN32_VIDEO_WINDOW_CLASS, title,
-               state->fullscreen
-               ? WIN32_VIDEO_WINDOW_FULLSCREEN_STYLE
-               : WIN32_VIDEO_WINDOW_STYLE,
-               rect.left, rect.top,
-               rect.right - rect.left, rect.bottom - rect.top,
-               NULL, NULL, instance, NULL)))
+   video_window_title(request, title, sizeof(title));
+#ifdef LEGACY_WIN32
+   title_local = utf8_to_local_string_buf_or_alloc(title, title_buf, sizeof(title_buf));
+   state->hwnd = CreateWindowEx(0, WIN32_VIDEO_WINDOW_CLASS, title_local,
+#else
+   title_local = utf8_to_utf16_string_buf_or_alloc(title, title_buf, ARRAY_SIZE(title_buf));
+   state->hwnd = CreateWindowExW(0, WIN32_VIDEO_WINDOW_CLASS_W, title_local,
+#endif
+         state->fullscreen
+         ? WIN32_VIDEO_WINDOW_FULLSCREEN_STYLE
+         : WIN32_VIDEO_WINDOW_STYLE,
+         rect.left, rect.top,
+         rect.right - rect.left, rect.bottom - rect.top,
+         NULL, NULL, instance, NULL);
+   if (title_local != title_buf)
+      free(title_local);
+   if (!state->hwnd)
    {
       free(state);
       memset(window, 0, sizeof(*window));
@@ -4272,9 +4272,11 @@ static int win32_try_scrgb_pixel_format(HDC target_hdc)
                   ? get_exts(dummy_dc) : NULL;
 
             if (     choose_fmt && exts
-                  && strstr(exts, "WGL_ARB_pixel_format")
-                  && (   strstr(exts, "WGL_ARB_pixel_format_float")
-                      || strstr(exts, "WGL_ATI_pixel_format_float")))
+                  && string_has_token(exts, ' ', "WGL_ARB_pixel_format")
+                  && (   string_has_token(exts, ' ',
+                           "WGL_ARB_pixel_format_float")
+                      || string_has_token(exts, ' ',
+                           "WGL_ATI_pixel_format_float")))
             {
                int  fmt      = 0;
                UINT num_fmts = 0;
@@ -4300,7 +4302,7 @@ static int win32_try_scrgb_pixel_format(HDC target_hdc)
                 * this cannot change behavior on conforming drivers --
                 * and it is only passed when advertised, since unknown
                 * attributes can fail the choose call on others. */
-               if (strstr(exts, "WGL_EXT_colorspace"))
+               if (string_has_token(exts, ' ', "WGL_EXT_colorspace"))
                {
                   attribs[n++] = WGL_COLORSPACE_EXT;
                   attribs[n++] = WGL_COLORSPACE_LINEAR_EXT;

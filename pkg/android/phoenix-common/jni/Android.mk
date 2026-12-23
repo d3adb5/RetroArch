@@ -187,6 +187,7 @@ DEFINES += -DRARCH_MOBILE \
 	   -DRARCH_INTERNAL \
 	   -DHAVE_FILTERS_BUILTIN \
 	   -DHAVE_RGUI \
+	   -DHAVE_PIX16 \
 	   -DHAVE_MATERIALUI \
 	   -DHAVE_XMB \
 	   -DHAVE_OZONE \
@@ -220,10 +221,7 @@ ifneq ($(META_QUEST_BUILD),1)
    DEFINES += -DHAVE_OVERLAY
 endif
 
-# libco's armeabi.c keeps no VFP registers
-ifneq ($(TARGET_ARCH_ABI),armeabi-v7a)
-   DEFINES += -DHAVE_LINK
-endif
+DEFINES += -DHAVE_LINK
 
 ifeq ($(HAVE_RETROSSL),1)
    DEFINES += -DHAVE_RETROSSL
@@ -345,6 +343,12 @@ ifneq ($(SANITIZER),)
    LOCAL_CFLAGS   += -g -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
    LOCAL_CPPFLAGS += -g -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
    LOCAL_LDFLAGS  += -fsanitize=$(SANITIZER)
+else ifeq ($(APP_OPTIM),release)
+   # Full debug info for Griffin can exhaust runner memory. Keep source
+   # locations for release crash reports without tracking local variables.
+   ifneq ($(findstring clang,$(TARGET_CC)),)
+      LOCAL_CONLYFLAGS += -gline-tables-only
+   endif
 endif
 
 ifeq ($(TARGET_ARCH_ABI),arm64-v8a)

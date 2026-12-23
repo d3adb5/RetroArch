@@ -39,7 +39,7 @@
 
 #include <boolean.h>
 #include <compat/strl.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <time/rtime.h>
 #include <file/config_file.h>
 #include <streams/file_stream.h>
@@ -125,7 +125,7 @@ static const char *lane_driver;
 /* The harness's own directory; overrides are saved under it. */
 static char fixture_root[512];
 
-static file_list_t *selection_buf(void)
+static menu_rows_t *selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -135,7 +135,7 @@ static file_list_t *selection_buf(void)
 /* Index of the row whose label is @label, or -1. */
 static int row(const char *label)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    size_t i;
    if (!buf)
       return -1;
@@ -149,7 +149,7 @@ static int row(const char *label)
 static bool top_is(const char *label)
 {
    menu_list_t *menu_list = menu_state_get_ptr()->entries.list;
-   file_list_t *stack     = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
+   menu_rows_t *stack     = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
    return stack && stack->size && string_is_equal(
          stack->list[stack->size - 1].label, label);
 }
@@ -175,7 +175,7 @@ static void rebuild_as_hotplug(void)
 static unsigned cursor_type(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
+   menu_rows_t *buf           = selection_buf();
    if (!buf || menu_st->selection_ptr >= buf->size)
       return 0;
    return buf->list[menu_st->selection_ptr].type;
@@ -235,6 +235,37 @@ static void open_video_list(void)
          "fixture: Video did not open");
 }
 
+static void lane_quick_menu_game_screens(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   enum rarch_core_type saved_core = runloop_st->current_core_type;
+   uint32_t saved_flags = runloop_st->flags;
+   int controls, screens;
+   size_t i;
+   unsigned count = 0;
+   menu_rows_t *buf;
+
+   runloop_st->current_core_type = CORE_TYPE_PLAIN;
+   runloop_st->flags |= RUNLOOP_FLAG_CORE_RUNNING;
+   generic_action_ok_displaylist_push("", NULL, "", 0, 0, 0,
+         ACTION_OK_DL_CONTENT_SETTINGS);
+   run_frame();
+   CHECK(top_is(MENU_ENUM_LABEL_CONTENT_SETTINGS_STR),
+         "fixture: Quick Menu did not open");
+   controls = row(MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS_STR);
+   screens = row(MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS_STR);
+   CHECK(controls >= 0 && screens == controls + 1,
+         "Quick Menu: Controls at %d, Game Screens at %d", controls, screens);
+   buf = selection_buf();
+   for (i = 0; buf && i < buf->size; i++)
+      if (string_is_equal(buf->list[i].label,
+               MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS_STR))
+         count++;
+   CHECK(count == 1, "Quick Menu lists Game Screens %u times", count);
+   runloop_st->current_core_type = saved_core;
+   runloop_st->flags = saved_flags;
+}
+
 /* What OK on Settings > Input > Controllers does. */
 static void open_controllers_list(void)
 {
@@ -248,7 +279,7 @@ static void open_controllers_list(void)
 static void press_headset_output(unsigned action)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
+   menu_rows_t *buf           = selection_buf();
    int i                      = row(MENU_ENUM_LABEL_VIDEO_OPENXR_ENABLE_STR);
 
    CHECK(i >= 0, "fixture: no Headset Output row to press");
@@ -264,6 +295,74 @@ static bool cursor_on_headset_output(void)
 {
    return (int)menu_state_get_ptr()->selection_ptr
       == row(MENU_ENUM_LABEL_VIDEO_OPENXR_ENABLE_STR);
+}
+
+/* Game Screens' Display rows, with no content: each offers Over the
+ * other screen */
+static void check_display_over_values(const char *how)
+{
+   static const char *const want[2] = { "|over:2|off", "|over:1|off" };
+   char name[64];
+   unsigned s;
+   for (s = 0; s < 2; s++)
+   {
+      rarch_setting_t *setting;
+      snprintf(name, sizeof(name),
+            MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_STR, s + 1);
+      setting = menu_setting_find(name);
+      CHECK(row(name) >= 0, "%s: %s is not listed in Game Screens",
+            how, name);
+      CHECK(setting && setting->aux.values
+            && string_is_equal(setting->aux.values, want[s]),
+            "%s: %s offers \"%s\", want \"%s\"", how, name,
+            setting && setting->aux.values ? setting->aux.values : "",
+            want[s]);
+   }
+}
+
+/* Game Screen 2's Corner, Size and Opacity follow its Display row only
+ * while it is drawn over another: with no content, while its Display is
+ * an Over value */
+static void check_inset_rows(const char *how)
+{
+   static const enum msg_hash_enums rows[] = {
+      MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER,
+      MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE,
+      MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY
+   };
+   char name[64];
+   video_screen_values_t values;
+   unsigned s, r;
+   int at;
+   const unsigned display = VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
+   for (s = 0; s < 2; s++)
+      for (r = 0; r < ARRAY_SIZE(rows); r++)
+      {
+         snprintf(name, sizeof(name), msg_hash_to_str(rows[r]), s + 1);
+         CHECK(row(name) < 0, "%s: %s is listed for a screen drawn alone",
+               how, name);
+      }
+   memset(&values, 0, sizeof(values));
+   strlcpy(values.display, "over:1", sizeof(values.display));
+   video_driver_screen_set(1, display, &values);
+   rebuild_as_hotplug();
+   snprintf(name, sizeof(name), MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_STR, 2);
+   at = row(name);
+   for (r = 0; r < ARRAY_SIZE(rows); r++)
+   {
+      snprintf(name, sizeof(name), msg_hash_to_str(rows[r]), 2);
+      CHECK(at >= 0 && row(name) == at + 1 + (int)r,
+            "%s: %s does not follow Game Screen 2's Display over screen 1",
+            how, name);
+      snprintf(name, sizeof(name), msg_hash_to_str(rows[r]), 1);
+      CHECK(row(name) < 0, "%s: %s is listed for the base", how, name);
+   }
+   values.display[0] = '\0';
+   video_driver_screen_set(1, display, &values);
+   rebuild_as_hotplug();
+   snprintf(name, sizeof(name), msg_hash_to_str(rows[0]), 2);
+   CHECK(row(name) < 0, "%s: %s stays once the screen is back on Auto",
+         how, name);
 }
 
 static void lane_off(void)
@@ -283,6 +382,8 @@ static void lane_off(void)
    open_game_screens_list();
    CHECK(row(MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT_STR) >= 0,
          "Screen Layout is not listed in Game Screens");
+   check_display_over_values("Headset Output off");
+   check_inset_rows("Headset Output off");
 }
 
 static void lane_on(void)
@@ -300,6 +401,8 @@ static void lane_on(void)
    open_game_screens_list();
    CHECK(row(MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT_STR) >= 0,
          "Screen Layout is not listed with Headset Output on");
+   check_display_over_values("Headset Output on");
+   check_inset_rows("Headset Output on");
 }
 
 /* Under a driver without a headset path the setting has no row to
@@ -414,7 +517,7 @@ static const char *const headset_input_rows[] = {
 static void lane_controller_layout(void)
 {
    const char *hc = MENU_ENUM_LABEL_INPUT_HEADSET_CONTROLS_STR;
-   file_list_t *buf;
+   menu_rows_t *buf;
    unsigned i;
    int r;
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -499,8 +602,8 @@ static void lane_screen_layout(void)
    CHECK(setting != NULL, "fixture: no Screen Layout setting");
    if (!setting)
       return;
-   CHECK(setting->max == VIDEO_SCREEN_LAYOUT_AUTO,
-         "Screen Layout stops at %g, want Auto", setting->max);
+   CHECK(setting->aux.range.max == VIDEO_SCREEN_LAYOUT_AUTO,
+         "Screen Layout stops at %g, want Auto", setting->aux.range.max);
    CHECK(settings->uints.video_screen_layout
          == VIDEO_SCREEN_LAYOUT_VERTICAL,
          "Screen Layout is %u by default, want Vertical",
@@ -574,7 +677,7 @@ static void lane_touch_rows(void)
 static void lane_touch_button_offered(void)
 {
    unsigned i;
-   file_list_t *buf;
+   menu_rows_t *buf;
    settings_t *settings     = config_get_ptr();
    rarch_setting_t *setting = menu_setting_find_enum(
          MENU_ENUM_LABEL_VIDEO_OPENXR_TOUCH_BUTTON);
@@ -606,7 +709,7 @@ static void lane_touch_button_offered(void)
 static void lane_touch_button_controller(void)
 {
    char s[64];
-   file_list_t *buf;
+   menu_rows_t *buf;
    settings_t *settings     = config_get_ptr();
    unsigned *button         = &settings->uints.video_openxr_touch_button;
    rarch_setting_t *setting = menu_setting_find_enum(
@@ -785,7 +888,7 @@ static void lane_refresh_rate(void)
    char s[64];
    unsigned i;
    int edit, rate;
-   file_list_t *buf;
+   menu_rows_t *buf;
    settings_t *settings     = config_get_ptr();
    rarch_setting_t *setting = menu_setting_find_enum(
          MENU_ENUM_LABEL_VIDEO_OPENXR_REFRESH_RATE);
@@ -853,7 +956,7 @@ static void lane_refresh_rate(void)
    {
       static const unsigned stored[] = { 0, 1, 72, 90, 120, 144 };
       menu_file_list_cbs_t *cbs;
-      file_list_t *list;
+      menu_rows_t *list;
 
       configuration_set_uint(settings,
             settings->uints.video_openxr_refresh_rate, 999);
@@ -882,7 +985,7 @@ static void lane_refresh_rate(void)
  * cursor stays in the list. */
 static void lane_controller_rows(void)
 {
-   file_list_t *buf;
+   menu_rows_t *buf;
    struct menu_state *menu_st = menu_state_get_ptr();
    unsigned pad_b             = MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN + 1;
 
@@ -1009,7 +1112,7 @@ static void open_port_controllers(unsigned n)
 static void row_sublabel(size_t i, char *s, size_t len)
 {
    menu_file_list_cbs_t *cbs = NULL;
-   file_list_t *buf          = selection_buf();
+   menu_rows_t *buf          = selection_buf();
    *s = '\0';
    if (buf && i < buf->size)
       cbs = (menu_file_list_cbs_t*)buf->list[i].actiondata;
@@ -1028,7 +1131,7 @@ static bool is_plays_as_row(unsigned type)
 static int row_of_type(unsigned type)
 {
    size_t i;
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    if (!buf)
       return -1;
    for (i = 0; i < buf->size; i++)
@@ -1041,7 +1144,7 @@ static int row_of_type(unsigned type)
 static void press_lr(int i, bool right)
 {
    menu_file_list_cbs_t *cbs = NULL;
-   file_list_t *buf          = selection_buf();
+   menu_rows_t *buf          = selection_buf();
    if (buf && i >= 0 && (size_t)i < buf->size)
       cbs = (menu_file_list_cbs_t*)buf->list[i].actiondata;
    CHECK(cbs && (right ? cbs->action_right : cbs->action_left),
@@ -1067,7 +1170,7 @@ static void press(enum menu_action action)
  * playlist tabs when a scan ends. */
 static void build_other_list(void)
 {
-   file_list_t other;
+   menu_rows_t other;
    menu_displaylist_info_t info;
    const char *tmp = getenv("TMPDIR");
    memset(&other, 0, sizeof(other));
@@ -1077,13 +1180,13 @@ static void build_other_list(void)
    menu_displaylist_ctl(DISPLAYLIST_DATABASE_PLAYLISTS_HORIZONTAL, &info,
          config_get_ptr());
    menu_displaylist_info_free(&info);
-   file_list_deinitialize(&other);
+   menu_rows_deinitialize(&other);
 }
 
 static size_t stack_depth(void)
 {
    menu_list_t *menu_list = menu_state_get_ptr()->entries.list;
-   file_list_t *stack     = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
+   menu_rows_t *stack     = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
    return stack ? stack->size : 0;
 }
 
@@ -1102,7 +1205,7 @@ static void lane_port_controls_rows(void)
    int bind, di;
    size_t depth;
    unsigned port3;
-   file_list_t *buf;
+   menu_rows_t *buf;
    const char *label          = NULL;
    const char *add            = MENU_ENUM_LABEL_INPUT_PLAYS_AS_ADD_STR;
    const char *ctl            = MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS_STR;
@@ -1325,7 +1428,7 @@ static void lane_port_controls_rows(void)
 static void press_ok(int i)
 {
    menu_file_list_cbs_t *cbs = NULL;
-   file_list_t *buf          = selection_buf();
+   menu_rows_t *buf          = selection_buf();
    if (buf && i >= 0 && (size_t)i < buf->size)
       cbs = (menu_file_list_cbs_t*)buf->list[i].actiondata;
    CHECK(cbs && cbs->action_ok, "fixture: row %d has no OK", i);
@@ -1348,7 +1451,7 @@ static void lane_headset_controls(void)
    size_t depth;
    unsigned i;
    int r;
-   file_list_t *buf;
+   menu_rows_t *buf;
    const char *label          = NULL;
    const char *hc             = MENU_ENUM_LABEL_INPUT_HEADSET_CONTROLS_STR;
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -1490,7 +1593,7 @@ static int port_links(bool remaps)
 {
    size_t i;
    int n            = 0;
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    if (!buf)
       return -1;
    for (i = 0; i < buf->size; i++)
@@ -1536,7 +1639,7 @@ static void lane_port_controls_links(void)
    char s[256];
    int link;
    size_t depth;
-   file_list_t *buf;
+   menu_rows_t *buf;
    const char *path           = NULL;
    const char *label          = NULL;
    const char *add            = MENU_ENUM_LABEL_INPUT_PLAYS_AS_ADD_STR;
@@ -1689,7 +1792,7 @@ static void lane_remap_port_links(void)
    char s[256];
    unsigned e, remap, last;
    size_t depth;
-   file_list_t *buf;
+   menu_rows_t *buf;
    const char *path           = NULL;
    const char *label          = NULL;
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -1811,7 +1914,7 @@ static void lane_remap_port_links(void)
  * page, B's has none, and Port 1's links to C's. */
 static void lane_port_links_by_port(void)
 {
-   file_list_t *buf;
+   menu_rows_t *buf;
    int link;
    settings_t *settings = config_get_ptr();
 
@@ -1872,7 +1975,7 @@ static void lane_port_controls_add(void)
    char title[64];
    int add;
    size_t depth;
-   file_list_t *buf;
+   menu_rows_t *buf;
    struct menu_state *menu_st = menu_state_get_ptr();
    unsigned pad_c             = MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN + 2;
 
@@ -1933,7 +2036,7 @@ static void lane_port_controls_add(void)
  * with no port is left out. The one picked leaves the page it was on. */
 static void lane_port_controls_add_items(void)
 {
-   file_list_t *buf;
+   menu_rows_t *buf;
    settings_t *settings = config_get_ptr();
    unsigned pad_b       = MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN + 1;
    unsigned port5       = settings->uints.input_joypad_index[4];
@@ -2008,9 +2111,9 @@ static void lane_port_controls_add_full(void)
    open_port_controllers(1);
    add = row(MENU_ENUM_LABEL_INPUT_PLAYS_AS_ADD_STR);
    press_ok(add);
-   msg_queue_clear(&runloop_st->msg_queue);
+   runloop_st->notices.count = 0;
    press_ok(0);
-   msg = msg_queue_pull(&runloop_st->msg_queue);
+   msg = runloop_notice_frame(&runloop_st->notices);
    CHECK(input_config_plays_as_player(2) == 0
          && msg && string_is_equal(msg,
                msg_hash_to_str(MSG_INPUT_PLAYS_AS_FULL)),
@@ -2150,6 +2253,7 @@ int main(int argc, char *argv[])
    }
    lane_on_other_driver();
    lane_headset_rows();
+   lane_quick_menu_game_screens();
    lane_controller_layout();
    lane_headset_controls();
    lane_placement();

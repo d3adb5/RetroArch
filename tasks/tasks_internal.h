@@ -21,7 +21,6 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 #include <retro_miscellaneous.h>
-#include <lists/string_list.h>
 /* task_image_detach_video_stream takes enum image_type_enum: the enum
  * must be a complete type here or a TU that includes this header first
  * (griffin concatenates via runloop.h) declares it with prototype
@@ -293,9 +292,10 @@ bool task_push_pl_thumbnail_match(const playlist_config_t *playlist_config,
 /* An on-demand download saved under another name than the label:
  * shown for the entry only if it matches it under @other_regions,
  * while the store still matches under that rule. Main thread. */
-bool task_pl_thumbnail_match_note_download(const char *playlist_path,
+/* @types is a bit per artwork folder. Returns true if any was noted. */
+bool task_pl_thumbnail_match_note_downloads(const char *playlist_path,
       const char *content_path, const char *label, const char *system,
-      unsigned type, const char *file_name, bool allow_non_png,
+      unsigned types, const char *file_name, bool allow_non_png,
       bool other_regions);
 
 /* downscale_cap: if non-zero, the decoded image is capped to this many
@@ -319,7 +319,10 @@ enum task_image_load_flags
     * wherever the driver offers IMAGE_PIXFMT_FP16. Such a still
     * is never resampled: upscale_threshold and downscale_cap pass it
     * by. Without the flag no load returns half floats. */
-   TASK_IMAGE_LOAD_HDR  = (1 << 1)
+   TASK_IMAGE_LOAD_HDR  = (1 << 1),
+   /* Keep each string valid until its completion callback.
+    * For sets the array may go away as soon as the push returns. */
+   TASK_IMAGE_LOAD_BORROW_PATHS = (1 << 2)
 };
 
 /* task_push_image_load with its options as TASK_IMAGE_LOAD_* bits. */
@@ -339,6 +342,7 @@ bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
  * order.  Returns false (and takes nothing) for non-image tasks,
  * non-video images, or when no stream is held. */
 struct data_transfer;
+size_t task_image_source_size(retro_task_t *task);
 bool task_image_detach_video_stream(retro_task_t *task,
       void **stream, enum image_type_enum *type,
       struct data_transfer **xfer_owner, void **buf, size_t *len);
@@ -474,15 +478,17 @@ bool task_push_manual_content_scan(
  * strict database scan.  @group is copied; @cli_name labels the --scan
  * lines, NULL for the folder.  @user_cb gets the whole group's counts.
  * Main thread only. */
-bool task_push_manual_content_scan_group(const struct string_list *group,
+struct scan_paths;
+bool task_push_manual_content_scan_group(const struct scan_paths *group,
       const char *cli_name, retro_task_callback_t user_cb, void *user_data);
 #endif
 
 #ifdef HAVE_OVERLAY
+/* flags: OVERLAY_LOADER_IS_OSK, OVERLAY_LOADER_NO_ANIM */
 bool task_push_overlay_load_default(
       retro_task_callback_t cb,
       const char *overlay_path,
-      bool is_osk,
+      unsigned flags,
       void *user_data);
 #endif
 
@@ -615,8 +621,6 @@ bool event_save_files(bool sram_used, bool compress_files,
 
 void path_init_savefile_rtc(const char *savefile_path);
 
-void *savefile_ptr_get(void);
-
 void path_init_savefile_new(void);
 
 /* Autoconfigure tasks */
@@ -718,7 +722,14 @@ void menu_dbinfo_cancel_task(void);
 bool task_push_dbinfo_load(const char *path, const char *query);
 #endif
 
-extern const char* const input_builtin_autoconfs[];
+struct input_builtin_autoconf
+{
+   const char *text;
+   const char *name;
+   size_t size; /* includes the terminator */
+   uint16_t vid, pid;
+};
+extern const struct input_builtin_autoconf input_builtin_autoconfs[];
 
 /* cloud sync tasks */
 void task_push_cloud_sync_update_driver(void);

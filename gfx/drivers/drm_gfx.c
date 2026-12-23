@@ -27,8 +27,7 @@
 
 #include <compat/strl.h>
 #include <retro_miscellaneous.h>
-#include <file/file_path.h>
-#include <lists/dir_list.h>
+#include <retro_dirent.h>
 #include <retro_atomic.h>
 #include <string/stdstring.h>
 #include <encodings/utf.h>
@@ -1608,31 +1607,48 @@ static bool drm_set_mode(const drmModeModeInfo *mode)
    return true;
 }
 
+static bool drm_open_display_card(unsigned monitor)
+{
+   static const char prefix[] = "/dev/dri/";
+   struct RDIR *dir = retro_opendir_include_hidden("/dev/dri", true);
+   char path[PATH_MAX_LENGTH];
+   bool found = false;
+   if (!dir)
+      return false;
+   memcpy(path, prefix, sizeof(prefix) - 1);
+   while (retro_readdir(dir))
+   {
+      const char *name = retro_dirent_get_name(dir);
+      size_t room = sizeof(path) - (sizeof(prefix) - 1);
+      if (!name || !strstr(name, "card") || retro_dirent_is_dir(dir, NULL))
+         continue;
+      if (strlcpy(path + sizeof(prefix) - 1, name, room) >= room)
+         continue;
+      if (init_drm_card(path, monitor))
+      {
+         RARCH_LOG("[DRM] Using %s%s.\n", path,
+               drm.atomic ? "" : ", without atomic commits");
+         found = true;
+         break;
+      }
+   }
+   retro_closedir(dir);
+   return found;
+}
+
 /* The first card with a display for the monitor index, at the size a
  * fullscreen video asks for, else the mode it runs, else its first */
 static bool init_drm(const video_info_t *video)
 {
-   size_t i;
    drmModeModeInfo custom;
    settings_t *settings     = config_get_ptr();
    unsigned monitor         = settings ? settings->uints.video_monitor_index : 0;
    const drmModeModeInfo *m = NULL;
-   struct string_list *cards = dir_list_new("/dev/dri", NULL, false, true,
-         false, false);
-
-   for (i = 0; cards && i < cards->size; i++)
-      if (     strstr(path_basename_nocompression(cards->elems[i].data), "card")
-            && init_drm_card(cards->elems[i].data, monitor))
-         break;
-   if (!cards || i == cards->size)
+   if (!drm_open_display_card(monitor))
    {
-      dir_list_free(cards);
       RARCH_ERR("[DRM] No card drives a display with a plane for frames.\n");
       return false;
    }
-   RARCH_LOG("[DRM] Using %s%s.\n", cards->elems[i].data,
-         drm.atomic ? "" : ", without atomic commits");
-   dir_list_free(cards);
 
    /* The CRT switch's mode, then HDMI timings, then a fullscreen size,
     * then the console's */
@@ -2377,10 +2393,10 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
    bool views = info && frame && info->views.num_views
       && video_views_fit_frame(&info->views, dims);
 
-   retro_atomic_store_release_int(&v->views_fallback,
-         (info && info->views.num_views && !views) ? 1 : 0);
    if (!views)
    {
+      retro_atomic_store_release_int(&v->views_fallback,
+            (info && info->views.num_views) ? 1 : 0);
       if (v->views_surface)
       {
          /* The plane goes back to the frame before the surface goes */
@@ -2404,13 +2420,13 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
                3, 0, &v->views_surface))
       {
          v->views_surface = old;
-         return false;
+         goto whole;
       }
       if (!v->menu_active && !drm_plane_setup(v->views_surface))
       {
          drm_surface_free(v, &v->views_surface);
          v->views_surface = old;
-         return false;
+         goto whole;
       }
       drm_surface_free(v, &old);
    }
@@ -2421,11 +2437,12 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
       {
          uint32_t *grown = (uint32_t*)realloc(v->views_canvas, size);
          if (!grown)
-            return false;
+            goto whole;
          v->views_canvas      = grown;
          v->views_canvas_size = size;
       }
    }
+   retro_atomic_store_release_int(&v->views_fallback, 0);
    if (!v->views_seen)
    {
       v->views_seen = true;
@@ -2454,6 +2471,11 @@ static bool drm_views_frame(struct drm_video *v, const void *frame,
    if (!v->menu_active)
       drm_page_flip(v->views_surface);
    return true;
+
+whole:
+   /* The surface or the canvas could not be had */
+   retro_atomic_store_release_int(&v->views_fallback, 1);
+   return false;
 }
 
 static bool drm_frame(void *data, const void *frame,
@@ -3080,6 +3102,7 @@ video_driver_t video_drm = {
    NULL, /* shader_load_begin */
    NULL, /* shader_load_step */
 #ifdef HAVE_GFX_WIDGETS
-   NULL  /* gfx_widgets_enabled */
+   NULL, /* gfx_widgets_enabled */
 #endif
+   .unpadded_tail_alignment = 4
 };

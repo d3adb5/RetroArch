@@ -13,6 +13,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stdio.h>
 #include <string.h>
 
 #include <retro_miscellaneous.h>
@@ -27,7 +28,7 @@ void video_windows_plan(const video_views_map_t *map,
 {
    unsigned s;
    memset(out, 0, sizeof(*out));
-   if (!map || !map->num_views)
+   if (!map || !(map->num_views || map->image))
       return;
    for (s = 0; s < map->num_screens && s < RETRO_VIDEO_VIEWS_MAX; s++)
    {
@@ -35,7 +36,14 @@ void video_windows_plan(const video_views_map_t *map,
       unsigned mode = settings ? settings[s].mode : VIDEO_WINDOW_ATTACHED;
       bool separate = route ? (route->screens & bit) != 0
          : mode == VIDEO_WINDOW_SEPARATE;
-      if (!enabled || (!route && !s))
+      if ((map->viewless | map->layer) & bit)
+         continue;
+      if (map->left_out & bit)
+         out->hidden_mask |= bit;
+      /* An inset goes with its base */
+      else if (map->over & bit)
+         continue;
+      else if (!enabled || (!route && !s))
          out->main_mask |= bit;
       else if (mode == VIDEO_WINDOW_HIDDEN)
          out->hidden_mask |= bit;
@@ -447,7 +455,7 @@ static unsigned video_windows_monitor_of(
 
 unsigned video_windows_overlay_window(const video_window_display_t *displays,
       unsigned count, const video_window_settings_t *settings,
-      const video_windows_route_t *r, unsigned num_screens)
+      const video_windows_route_t *r, unsigned num_screens, bool any_display)
 {
    unsigned i, s;
    unsigned own = 0;
@@ -465,7 +473,7 @@ unsigned video_windows_overlay_window(const video_window_display_t *displays,
       if (!m || m == own)
          continue;
       for (i = 0; i < count; i++)
-         if (displays[i].ordinal == m && displays[i].touch)
+         if (displays[i].ordinal == m && (any_display || displays[i].touch))
             return s;
    }
    return 0;
@@ -515,6 +523,13 @@ static bool video_windows_place_targets(const video_windows_place_in_t *in,
       if (     in->screen_display
             && !strcmp(in->screen_display[s], VIDEO_WINDOW_DISPLAY_BOTH))
          r->both |= 1u << s;
+   }
+   /* An inset goes on its base's display, not on Auto's by its number */
+   for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+   {
+      unsigned b = VIDEO_VIEWS_NIBBLE(in->base, s);
+      if (want[s] && (in->over & (1u << s)) && b < RETRO_VIDEO_VIEWS_MAX)
+         want[s] = want[b];
    }
    for (s = 0; s < screens; s++)
       r->target[s] = want[s];
@@ -612,7 +627,7 @@ static unsigned video_windows_place_pick(const video_windows_place_in_t *in,
       {
          unsigned d = in->displays[i].ordinal;
          if (     video_windows_place_free(in, unable, host, d)
-               && video_windows_touch_panel(in, d))
+               && (in->overlay_any_display || video_windows_touch_panel(in, d)))
             return d;
       }
    return 0;
@@ -669,14 +684,14 @@ static void video_windows_place_route(const video_windows_place_in_t *in,
       r->ui |= VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS);
    /* The overlay goes with the Presentation on a touch panel */
    if (     in->overlay && r->display
-         && video_windows_touch_panel(in, r->display))
+         && (in->overlay_any_display || video_windows_touch_panel(in, r->display)))
       r->ui |= VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY);
    r->logo = !no_game && !in->mapless && !r->main_screens
       && !(in->menu_open && menu_main);
 }
 
-/* The screens' and the menu's display settings; Notifications moves
- * nothing */
+/* The screens' and the menu's display settings and the insets;
+ * Notifications moves nothing */
 static unsigned video_windows_settings_hash(
       const video_windows_place_in_t *in)
 {
@@ -694,6 +709,11 @@ static unsigned video_windows_settings_hash(
       h = (h ^ 0x100u) * 16777619u;
    }
    h = (h ^ in->menu_follows) * 16777619u;
+   /* An inset goes where its base does */
+   h = (h ^ in->over) * 16777619u;
+   for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+      if (in->over & (1u << s))
+         h = (h ^ VIDEO_VIEWS_NIBBLE(in->base, s)) * 16777619u;
    return h ? (unsigned)h : 1u;
 }
 
@@ -759,9 +779,12 @@ static bool video_windows_placed_same(const video_windows_host_t *host,
          || in->notifications != host->placed.notifications
          || in->mapless       != host->placed.mapless
          || in->menu_open     != host->placed.menu_open
+         || in->overlay_any_display != host->placed.overlay_any_display
          || in->overlay       != host->placed.overlay
          || in->fixed         != host->placed.fixed
          || in->switching     != host->placed.switching
+         || in->over          != host->placed.over
+         || in->base          != host->placed.base
          || !in->displays
          || in->count > VIDEO_WINDOW_DISPLAYS_MAX
          || memcmp(in->displays, host->placed.displays,
@@ -810,8 +833,11 @@ static void video_windows_placed_keep(video_windows_host_t *host,
    host->placed.mapless       = in->mapless;
    host->placed.menu_open     = in->menu_open;
    host->placed.overlay       = in->overlay;
+   host->placed.overlay_any_display = in->overlay_any_display;
    host->placed.fixed         = in->fixed;
    host->placed.switching     = in->switching;
+   host->placed.over          = in->over;
+   host->placed.base          = in->base;
    host->placed.valid         = true;
 }
 
@@ -998,6 +1024,15 @@ unsigned video_window_title_screen(const video_window_request_t *request)
       if (request->screens & (1u << s))
          return s;
    return request->screen;
+}
+
+size_t video_window_title(const video_window_request_t *request, char *s,
+      size_t len)
+{
+   if (*request->name)
+      return (size_t)snprintf(s, len, "RetroArch - %s", request->name);
+   return (size_t)snprintf(s, len, "RetroArch - Screen %u",
+         video_window_title_screen(request) + 1);
 }
 
 bool video_windows_blank_wanted(unsigned mode, bool game, bool flipped)
@@ -1311,7 +1346,8 @@ static void video_windows_held_made(video_windows_held_t *held,
 {
    unsigned bit           = 1u << w;
    held->made[w]          = frame->settings[w];
-   held->made_screens[w]  = frame->window_screens[w];
+   held->made_screens[w]  = frame->window_screens[w]
+      & ~(frame->core.over | frame->core.layer);
    held->made_known      |= bit;
    held->made_named       = (held->made_named & ~bit)
       | (frame->window_named & bit);
@@ -1331,7 +1367,9 @@ static enum video_windows_change video_windows_made_change(
    const video_window_settings_t *a = &held->made[w];
    const video_window_settings_t *b = &frame->settings[w];
    if (     a->mode != b->mode
-         || held->made_screens[w] != frame->window_screens[w])
+         ||    held->made_screens[w]
+            != (frame->window_screens[w]
+               & ~(frame->core.over | frame->core.layer)))
       return VIDEO_WINDOWS_REMAKE;
    if (a->edit != b->edit)
    {

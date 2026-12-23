@@ -74,6 +74,7 @@ typedef struct x11_input
    int xi_opcode;
    /* Buttons held, bit n for button n. */
    unsigned ptr_buttons[MAX_MOUSE_IDX];
+   bool menu_click[MAX_MOUSE_IDX];
 #endif
    /* By port, the window its mouse is in */
    input_video_window_t mouse_window[MAX_MOUSE_IDX];
@@ -82,8 +83,9 @@ typedef struct x11_input
    int mouse_delta_x[MAX_MOUSE_IDX];
    int mouse_delta_y[MAX_MOUSE_IDX];
    bool mouse_grabbed;
-   char state[32];
-   /* Keys held, kept from the events on event_display. */
+   /* Hide the keymap until the first focused poll and while unfocused.
+    * Only the poll drains events, so readers can use the map directly. */
+   bool keys_active;
    char keys[32];
 #ifdef HAVE_XI2
    bool ptr_inside[MAX_MOUSE_IDX];
@@ -317,6 +319,12 @@ static void x_pointer_event(x11_input_t *x11, XGenericEventCookie *cookie)
    if (     de->evtype == XI_Leave
          && x11->ptr_window[i].window != window.window)
       return;
+   /* Only replay a click at the position where it happened. */
+   if (de->evtype == XI_Leave || de->evtype == XI_Enter
+         || x11->ptr_window[i].window != window.window
+         || x11->ptr_x[i] != de->event_x
+         || x11->ptr_y[i] != de->event_y)
+      x11->menu_click[i] = false;
    x11->ptr_window[i] = window;
 
    switch (de->evtype)
@@ -329,6 +337,8 @@ static void x_pointer_event(x11_input_t *x11, XGenericEventCookie *cookie)
       case XI_ButtonPress:
       case XI_ButtonRelease:
          x_pointer_move(x11, i, de->serial, de->event_x, de->event_y);
+         if (de->detail == 1 && de->evtype == XI_ButtonPress)
+            x11->menu_click[i] = de->event == x11->win;
          if (de->detail > 0 && de->detail < 16)
          {
             if (de->evtype == XI_ButtonPress)
@@ -542,7 +552,7 @@ static bool x_query_core_pointer(x11_input_t *x11, int *win_x, int *win_y)
 static bool x_keyboard_pressed(x11_input_t *x11, unsigned key)
 {
    int keycode = rarch_keysym_lut[(enum retro_key)key];
-   return x11->state[keycode >> 3] & (1 << (keycode & 7));
+   return x11->keys_active && (x11->keys[keycode >> 3] & (1 << (keycode & 7)));
 }
 
 static int16_t x_input_state(
@@ -586,10 +596,12 @@ static void x_input_keys_down(void *data, unsigned port,
    x11_input_t *x11 = (x11_input_t*)data;
    (void)port;
    (void)bind;
+   if (!x11->keys_active)
+      return;
    for (i = 0; i < count; i++)
    {
       unsigned sym = rarch_keysym_lut[keys[i]];
-      if (x11->state[sym >> 3] & (1 << (sym & 7)))
+      if (x11->keys[sym >> 3] & (1 << (sym & 7)))
          down[i >> 5] |= (1u << (i & 31));
    }
 }
@@ -697,11 +709,15 @@ static void x_input_poll_devices(void *data)
 #endif
    unsigned mouse_port;
 
+#ifdef HAVE_XI2
+   memset(x11->menu_click, 0, sizeof(x11->menu_click));
+#endif
+
    /* If window loses focus, 'reset' keyboard
     * and ignore mouse input */
    if (!video_has_focus)
    {
-      memset(x11->state,         0, sizeof(x11->state));
+      x11->keys_active = false;
       memset(x11->mouse_delta_x, 0, sizeof(x11->mouse_delta_x));
       memset(x11->mouse_delta_y, 0, sizeof(x11->mouse_delta_y));
       memset(x11->mouse_l,       0, sizeof(x11->mouse_l));
@@ -716,12 +732,10 @@ static void x_input_poll_devices(void *data)
 
    /* Process keyboard */
    if (x11->event_display)
-   {
       x_events_drain(x11);
-      memcpy(x11->state, x11->keys, sizeof(x11->state));
-   }
    else
-      XQueryKeymap(x11->display, x11->state);
+      XQueryKeymap(x11->display, x11->keys);
+   x11->keys_active = true;
 
    /* If pointer is not inside the application
     * window, ignore mouse input. From events, each
@@ -1001,6 +1015,10 @@ static void x_input_poll(void *data)
 #ifdef HAVE_XI2
       if (xi)
       {
+         unsigned idx = input_config_get_mouse_index(i);
+         if (idx < MAX_MOUSE_IDX && x11->menu_click[idx]
+               && x11->ptr_inside[idx] && !x11->mouse_grabbed && !x11->mouse_l[i])
+            buttons |= INPUT_POINTER_MENU_CLICK;
          if (x11->mouse_4[i])
             buttons |= INPUT_POINTER_BUTTON_4;
          if (x11->mouse_5[i])

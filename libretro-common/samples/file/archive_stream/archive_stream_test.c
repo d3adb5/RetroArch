@@ -40,7 +40,6 @@
 #include <libretro.h>
 #include <file/archive_file.h>
 #include <file/file_path.h>
-#include <lists/string_list.h>
 #include <streams/file_stream.h>
 #include <encodings/crc32.h>
 #include <string/stdstring.h>
@@ -214,7 +213,8 @@ static bool write_fixture(void)
 static void check_list(const char *what, const char *path,
       const char *want, unsigned want_count, uint64_t max_read)
 {
-   struct string_list *list;
+   const char *member;
+   struct file_archive_paths *list;
    char detail[256];
    unsigned i;
    unsigned before = failures;
@@ -222,13 +222,13 @@ static void check_list(const char *what, const char *path,
 
    opens      = 0;
    bytes_read = 0;
-   if (!(list = file_archive_get_file_list(path, NULL)))
+   if (!(list = file_archive_read_paths(path, NULL)))
    {
       fail(what, "no list");
       return;
    }
-   for (i = 0; i < list->size; i++)
-      if (string_is_equal(list->elems[i].data, want))
+   for (i = 0, member = list->names; i < list->size; i++, member += strlen(member) + 1)
+      if (string_is_equal(member, want))
          found = true;
    if (list->size != want_count || !found)
    {
@@ -236,7 +236,7 @@ static void check_list(const char *what, const char *path,
             (unsigned)list->size, want, found ? "listed" : "missing");
       fail(what, detail);
    }
-   string_list_free(list);
+   free(list);
    if (opens != 1)
    {
       snprintf(detail, sizeof(detail), "opened %u times", opens);
@@ -292,14 +292,14 @@ static void check_crc(const char *what, const char *path,
  * is sparse and not a real archive; only the open matters. */
 static void check_map_hint(void)
 {
-   struct string_list *list;
+   struct file_archive_paths *list;
    FILE *f;
    unsigned want;
 
    opens      = 0;
    last_hints = 0;
-   list       = file_archive_get_file_list(FIXTURE, NULL);
-   string_list_free(list);
+   list       = file_archive_read_paths(FIXTURE, NULL);
+   free(list);
    if (!opens || !(last_hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS))
       fail("map hint", "a small archive is not mapped");
 
@@ -318,8 +318,8 @@ static void check_map_hint(void)
    fclose(f);
    opens      = 0;
    last_hints = 0;
-   list       = file_archive_get_file_list(BIG_ZIP, NULL);
-   string_list_free(list);
+   list       = file_archive_read_paths(BIG_ZIP, NULL);
+   free(list);
    remove(BIG_ZIP);
    want = sizeof(size_t) >= 8 ? RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS : 0;
    if (!opens)
@@ -443,6 +443,27 @@ static void check_inflate_bound(void)
    remove(BOUND_ZIP);
 }
 
+static void check_backend_paths(void)
+{
+   const struct file_archive_file_backend *zip =
+         file_archive_get_file_backend("fixture.zip");
+   const struct file_archive_file_backend *seven =
+         file_archive_get_file_backend("fixture.7z");
+   char *path = (char*)malloc(PATH_MAX_LENGTH + 32);
+   if (!path)
+   {
+      fail("archive paths", "allocation failed");
+      return;
+   }
+   memset(path, 'x', PATH_MAX_LENGTH);
+   strlcpy(path + PATH_MAX_LENGTH, ".ZiP#sub#name.7z", 32);
+   if (!zip || file_archive_get_file_backend(path) != zip
+         || file_archive_get_file_backend("dir#1/a.ApK#game.rar") != zip
+         || !seven || file_archive_get_file_backend("set.7Z#dir/a.zip") != seven)
+      fail("archive paths", "selected the wrong backend");
+   free(path);
+}
+
 int main(int argc, char *argv[])
 {
    const char *rar_dir = argc > 1 ? argv[1] : "../../formats/rrar/archives";
@@ -456,11 +477,10 @@ int main(int argc, char *argv[])
    }
    install_vfs();
 
-   /* 7z: the signature header and the end header are all a listing
-    * needs (and the signature once more, checked by the backend); the
-    * member data between them is never touched */
+   /* Read the signature header and end header once, skipping the
+    * intervening member data. */
    check_list("7z list", FIXTURE, "big.bin", 2,
-         sizeof(head_7z) + sizeof(tail_7z) + 6);
+         sizeof(head_7z) + sizeof(tail_7z));
    if (!(big = (uint8_t*)malloc(BIG_LEN)))
       return 1;
    big_member(big);
@@ -475,6 +495,7 @@ int main(int argc, char *argv[])
    strlcat(path, "#bsdcat.exe", sizeof(path));
    check_crc("rar bsdcat.exe", path, 204288, 0x4db10349u);
 
+   check_backend_paths();
    check_map_hint();
    check_inflate_bound();
 

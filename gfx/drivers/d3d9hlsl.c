@@ -155,7 +155,6 @@ struct shader_pass
    LPDIRECT3DTEXTURE9 tex;
    LPDIRECT3DVERTEXBUFFER9 vertex_buf;
    LPDIRECT3DVERTEXDECLARATION9 vertex_decl;
-   void *attrib_map;
    void *vprg;
    void *fprg;
    void *vtable;
@@ -163,24 +162,6 @@ struct shader_pass
 };
 
 #define D3D_PI 3.14159265358979323846264338327
-
-#define VECTOR_LIST_TYPE unsigned
-#define VECTOR_LIST_NAME unsigned
-#include "../../libretro-common/lists/vector_list.c"
-#undef VECTOR_LIST_TYPE
-#undef VECTOR_LIST_NAME
-
-#define VECTOR_LIST_TYPE struct lut_info
-#define VECTOR_LIST_NAME lut_info
-#include "../../libretro-common/lists/vector_list.c"
-#undef VECTOR_LIST_TYPE
-#undef VECTOR_LIST_NAME
-
-#define VECTOR_LIST_TYPE struct shader_pass
-#define VECTOR_LIST_NAME shader_pass
-#include "../../libretro-common/lists/vector_list.c"
-#undef VECTOR_LIST_TYPE
-#undef VECTOR_LIST_NAME
 
 typedef struct d3d9_hlsl_renderchain
 {
@@ -197,10 +178,11 @@ typedef struct d3d9_hlsl_renderchain
    D3DVIEWPORT9 *out_vp;
    /* The software framebuffer loan, on the main chain alone */
    d3d9_sw_fb_t *sw_fb;
-   struct shader_pass_vector_list  *passes;
-   struct unsigned_vector_list *bound_tex;
-   struct unsigned_vector_list *bound_vert;
-   struct lut_info_vector_list *luts;
+   struct shader_pass *passes;
+   struct lut_info *luts;
+   unsigned pass_count;
+   unsigned lut_count;
+   struct d3d9_bound_slots bound_tex;
 #ifdef D3D9_HW_RENDER
    /* The core's texture the first pass reads this frame, else NULL */
    LPDIRECT3DTEXTURE9 hw_tex;
@@ -264,7 +246,7 @@ static INLINE bool d3d9_hlsl_renderchain_add_lut(d3d9_hlsl_renderchain_t *chain,
    IDirect3DDevice9_SetSamplerState(chain->dev, 0, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
    IDirect3DDevice9_SetTexture(chain->dev, 0, (IDirect3DBaseTexture9*)NULL);
 
-   lut_info_vector_list_append(chain->luts, info);
+   chain->luts[chain->lut_count++] = info;
 
    return true;
 }
@@ -317,7 +299,7 @@ static INLINE void d3d9_recompute_pass_sizes(
    /* The first pass's texture is the frame's, which
     * d3d9_hlsl_renderchain_fit_frame sizes; an "original" pass is
     * scaled from it while current_* moves on with each pass. */
-   unsigned orig_dims                = chain->passes->data[0].info.tex_dims;
+   unsigned orig_dims                = chain->passes[0].info.tex_dims;
    unsigned current_width            = VIDEO_SCALE_W(orig_dims);
    unsigned current_height           = VIDEO_SCALE_H(orig_dims);
    unsigned out_width                = 0;
@@ -362,9 +344,9 @@ static INLINE void d3d9_recompute_pass_sizes(
             next_pow2(out_height));
 
       if (!d3d9_hlsl_renderchain_set_pass_size(dev,
-               (struct shader_pass*)&chain->passes->data[i],
-               (struct shader_pass*)&chain->passes->data[
-               chain->passes->count - 1],
+               (struct shader_pass*)&chain->passes[i],
+               (struct shader_pass*)&chain->passes[
+               chain->pass_count - 1],
                link_info.tex_dims))
       {
          RARCH_ERR("[D3D9] Failed to set pass size.\n");
@@ -386,7 +368,7 @@ static bool d3d9_hlsl_renderchain_fit_frame(d3d9_hlsl_renderchain_t *chain,
 {
    unsigned i, tw, th;
    D3DSURFACE_DESC desc;
-   struct shader_pass *first = (struct shader_pass*)&chain->passes->data[0];
+   struct shader_pass *first = (struct shader_pass*)&chain->passes[0];
    tw = VIDEO_SCALE_W(first->info.tex_dims);
    th = VIDEO_SCALE_H(first->info.tex_dims);
    if (width <= tw && height <= th)
@@ -694,10 +676,29 @@ typedef struct hlsl_renderchain
    unsigned          sized_dims;
    unsigned          last_dims;
    bool              ran;
-   /* Its frames are render targets a hardware frame's view is copied
-    * into, in the core's texture's format */
+   /* Its frames are render targets its view is copied into, in the
+    * format of the texture it is copied from: views.gpu_copy's */
    bool              hw;
 } hlsl_renderchain_t;
+
+/* The preset fixes both row counts before any device resources are created. */
+static hlsl_renderchain_t *d3d9_hlsl_alloc_chain(unsigned passes, unsigned luts)
+{
+   hlsl_renderchain_t *chain;
+   if (passes > GFX_MAX_SHADERS || luts > GFX_MAX_TEXTURES)
+      return NULL;
+   if (!passes)
+      passes = 1;
+   chain = (hlsl_renderchain_t*)calloc(1, sizeof(*chain)
+         + passes * sizeof(*chain->chain.passes) + luts * sizeof(*chain->chain.luts));
+   if (chain)
+   {
+      chain->chain.passes = (struct shader_pass*)(chain + 1);
+      chain->chain.luts = (struct lut_info*)(chain->chain.passes + passes);
+   }
+   return chain;
+}
+
 
 /* The menu effects, compiled when installed, kept with the driver
  * rather than the chain, which presets remake: with the registers of
@@ -2208,8 +2209,7 @@ static bool hlsl_d3d9_renderchain_create_first_pass(
 
    pass.info                     = *info;
    pass.last_dims                = 0;
-   pass.attrib_map               = (struct unsigned_vector_list*)
-      unsigned_vector_list_new();
+
 
    chain->prev.ptr               = 0;
 
@@ -2263,7 +2263,7 @@ static bool hlsl_d3d9_renderchain_create_first_pass(
 
    if (!hlsl_d3d9_renderchain_init_shader_fvf(chain, &pass))
       return false;
-   shader_pass_vector_list_append(chain->passes, pass);
+   chain->passes[chain->pass_count++] = pass;
    return true;
 }
 
@@ -2550,7 +2550,7 @@ static void d3d9_hlsl_renderchain_render_pass(
       /* Bind ORIG texture */
       {
          struct shader_pass *first_pass = (struct shader_pass*)
-            &chain->chain.passes->data[0];
+            &chain->chain.passes[0];
          int ps_idx = pd->ps_map.orig_texture;
 
          if (ps_idx >= 0)
@@ -2567,7 +2567,7 @@ static void d3d9_hlsl_renderchain_render_pass(
                   ps_idx, D3DSAMP_ADDRESSU, D3DTADDRESS_BORDER);
             IDirect3DDevice9_SetSamplerState(chain->chain.dev,
                   ps_idx, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
-            unsigned_vector_list_append(chain->chain.bound_tex, ps_idx);
+            d3d9_note_bound_slot(&chain->chain.bound_tex, ps_idx);
          }
 
          {
@@ -2591,13 +2591,13 @@ static void d3d9_hlsl_renderchain_render_pass(
       /* Bind PREV textures */
       {
          int32_t prev_filter = d3d_translate_filter(
-               chain->chain.passes->data[0].info.pass->filter);
+               chain->chain.passes[0].info.pass->filter);
          float ts[4];
 
          ts[0] = (float)VIDEO_SCALE_W(
-               chain->chain.passes->data[0].info.tex_dims);
+               chain->chain.passes[0].info.tex_dims);
          ts[1] = (float)VIDEO_SCALE_H(
-               chain->chain.passes->data[0].info.tex_dims);
+               chain->chain.passes[0].info.tex_dims);
          ts[2] = 0.0f;
          ts[3] = 0.0f;
 
@@ -2618,7 +2618,7 @@ static void d3d9_hlsl_renderchain_render_pass(
                      ps_idx, D3DSAMP_ADDRESSU, D3DTADDRESS_BORDER);
                IDirect3DDevice9_SetSamplerState(chain->chain.dev,
                      ps_idx, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
-               unsigned_vector_list_append(chain->chain.bound_tex, ps_idx);
+               d3d9_note_bound_slot(&chain->chain.bound_tex, ps_idx);
             }
 
             {
@@ -2638,20 +2638,20 @@ static void d3d9_hlsl_renderchain_render_pass(
       }
 
       /* Bind LUT textures */
-      for (i = 0; i < chain->chain.luts->count; i++)
+      for (i = 0; i < chain->chain.lut_count; i++)
       {
          int ps_idx = d3d9_hlsl_ctab_find_register(
                pd->ps_bytecode, pd->ps_bytecode_dwords,
-               chain->chain.luts->data[i].id, NULL, NULL);
+               chain->chain.luts[i].id, NULL, NULL);
          if (ps_idx >= 0)
          {
-            int32_t lut_filter = chain->chain.luts->data[i].smooth ? 2 : 1;
-            IDirect3DDevice9_SetTexture(chain->chain.dev, ps_idx, (IDirect3DBaseTexture9*)chain->chain.luts->data[i].tex);
+            int32_t lut_filter = chain->chain.luts[i].smooth ? 2 : 1;
+            IDirect3DDevice9_SetTexture(chain->chain.dev, ps_idx, (IDirect3DBaseTexture9*)chain->chain.luts[i].tex);
             IDirect3DDevice9_SetSamplerState(chain->chain.dev, ps_idx, D3DSAMP_MAGFILTER, lut_filter);
             IDirect3DDevice9_SetSamplerState(chain->chain.dev, ps_idx, D3DSAMP_MINFILTER, lut_filter);
             IDirect3DDevice9_SetSamplerState(chain->chain.dev, ps_idx, D3DSAMP_ADDRESSU, D3DTADDRESS_BORDER);
             IDirect3DDevice9_SetSamplerState(chain->chain.dev, ps_idx, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
-            unsigned_vector_list_append(chain->chain.bound_tex, ps_idx);
+            d3d9_note_bound_slot(&chain->chain.bound_tex, ps_idx);
          }
       }
 
@@ -2661,7 +2661,7 @@ static void d3d9_hlsl_renderchain_render_pass(
          for (i = 1; i < pass_index - 1; i++)
          {
             struct shader_pass *cp = (struct shader_pass*)
-               &chain->chain.passes->data[i];
+               &chain->chain.passes[i];
             int ps_idx = pd->ps_map.pass_texture[i - 1];
 
             if (ps_idx >= 0)
@@ -2677,7 +2677,7 @@ static void d3d9_hlsl_renderchain_render_pass(
                      ps_idx, D3DSAMP_ADDRESSU, D3DTADDRESS_BORDER);
                IDirect3DDevice9_SetSamplerState(chain->chain.dev,
                      ps_idx, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
-               unsigned_vector_list_append(chain->chain.bound_tex, ps_idx);
+               d3d9_note_bound_slot(&chain->chain.bound_tex, ps_idx);
             }
 
             {
@@ -2733,25 +2733,19 @@ static void d3d9_hlsl_renderchain_render_pass(
    /* Unbind all bound textures and vertex streams. */
    {
       int j;
-      for (j = 0; j < (int) chain->chain.bound_tex->count; j++)
+      for (j = 0; j < (int) chain->chain.bound_tex.count; j++)
       {
          IDirect3DDevice9_SetSamplerState(chain->chain.dev,
-               chain->chain.bound_tex->data[j], D3DSAMP_MINFILTER, D3DTEXF_POINT);
+               chain->chain.bound_tex.slots[j], D3DSAMP_MINFILTER, D3DTEXF_POINT);
          IDirect3DDevice9_SetSamplerState(chain->chain.dev,
-               chain->chain.bound_tex->data[j], D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+               chain->chain.bound_tex.slots[j], D3DSAMP_MAGFILTER, D3DTEXF_POINT);
          IDirect3DDevice9_SetTexture(chain->chain.dev,
-               chain->chain.bound_tex->data[j], (IDirect3DBaseTexture9*)NULL);
+               chain->chain.bound_tex.slots[j], (IDirect3DBaseTexture9*)NULL);
       }
 
-      for (j = 0; j < (int) chain->chain.bound_vert->count; j++)
-         IDirect3DDevice9_SetStreamSource(chain->chain.dev, chain->chain.bound_vert->data[j], 0, 0, 0);
    }
 
-   if (chain->chain.bound_tex)
-      chain->chain.bound_tex->count = 0;
-
-   if (chain->chain.bound_vert)
-      chain->chain.bound_vert->count = 0;
+   chain->chain.bound_tex.count = 0;
 }
 
 /* A pass's vertex and fragment programs, which hold a reference each
@@ -2768,21 +2762,21 @@ static void d3d9_hlsl_release_programs(struct shader_pass *pass)
 
 static void d3d9_hlsl_deinit_progs(hlsl_renderchain_t *chain)
 {
-   if (chain->chain.passes->count >= 1)
+   if (chain->chain.pass_count >= 1)
    {
       size_t i;
 
       d3d9_vertex_buffer_free(NULL,
-            chain->chain.passes->data[0].vertex_decl);
+            chain->chain.passes[0].vertex_decl);
 
-      for (i = 1; i < chain->chain.passes->count; i++)
+      for (i = 1; i < chain->chain.pass_count; i++)
       {
-         if (chain->chain.passes->data[i].tex)
-            IDirect3DTexture9_Release(chain->chain.passes->data[i].tex);
-         chain->chain.passes->data[i].tex = NULL;
+         if (chain->chain.passes[i].tex)
+            IDirect3DTexture9_Release(chain->chain.passes[i].tex);
+         chain->chain.passes[i].tex = NULL;
          d3d9_vertex_buffer_free(
-               chain->chain.passes->data[i].vertex_buf,
-               chain->chain.passes->data[i].vertex_decl);
+               chain->chain.passes[i].vertex_buf,
+               chain->chain.passes[i].vertex_decl);
       }
    }
 
@@ -2798,8 +2792,8 @@ static void d3d9_hlsl_deinit_progs(hlsl_renderchain_t *chain)
    /* The passes' programs and the stock one */
    {
       size_t i;
-      for (i = 0; i < chain->chain.passes->count; i++)
-         d3d9_hlsl_release_programs(&chain->chain.passes->data[i]);
+      for (i = 0; i < chain->chain.pass_count; i++)
+         d3d9_hlsl_release_programs(&chain->chain.passes[i]);
       d3d9_hlsl_release_programs(&chain->stock_shader);
       if (chain->plastic_shader)
          IDirect3DPixelShader9_Release(chain->plastic_shader);
@@ -2901,30 +2895,13 @@ static void hlsl_d3d9_renderchain_free(void *data)
 
       d3d9_hlsl_deinit_progs(chain);
 
-      for (i = 0; i < chain->chain.luts->count; i++)
+      for (i = 0; i < chain->chain.lut_count; i++)
       {
-         if (chain->chain.luts->data[i].tex)
-            IDirect3DTexture9_Release(chain->chain.luts->data[i].tex);
+         if (chain->chain.luts[i].tex)
+            IDirect3DTexture9_Release(chain->chain.luts[i].tex);
       }
    }
 
-   /* Destroy passes and luts */
-   if (chain->chain.passes)
-   {
-      int i;
-
-      for (i = 0; i < (int) chain->chain.passes->count; i++)
-      {
-         if (chain->chain.passes->data[i].attrib_map)
-            free(chain->chain.passes->data[i].attrib_map);
-      }
-
-      shader_pass_vector_list_free(chain->chain.passes);
-   }
-
-   lut_info_vector_list_free(chain->chain.luts);
-   unsigned_vector_list_free(chain->chain.bound_tex);
-   unsigned_vector_list_free(chain->chain.bound_vert);
 
    free(chain);
 }
@@ -3039,7 +3016,7 @@ static void d3d9_hlsl_renderchain_run(d3d9_video_t *d3d,
    unsigned out_width             = 0;
    unsigned out_height            = 0;
    struct shader_pass *first_pass = (struct shader_pass*)
-      &chain->chain.passes->data[0];
+      &chain->chain.passes[0];
 
    first_pass->tex         = chain->chain.prev.tex[chain->chain.prev.ptr];
    first_pass->vertex_buf  = chain->chain.prev.vertex_buf[
@@ -3067,7 +3044,7 @@ static void d3d9_hlsl_renderchain_run(d3d9_video_t *d3d,
       }
    }
 
-   if (chain->chain.passes->count > 1 && chain->chain.dev)
+   if (chain->chain.pass_count > 1 && chain->chain.dev)
    {
       if (!SUCCEEDED(IDirect3DDevice9_GetRenderTarget(chain->chain.dev,
                   0, (LPDIRECT3DSURFACE9*)&back_buffer)))
@@ -3075,13 +3052,13 @@ static void d3d9_hlsl_renderchain_run(d3d9_video_t *d3d,
    }
 
    /* In-between render target passes. */
-   for (i = 0; i < chain->chain.passes->count - 1; i++)
+   for (i = 0; i < chain->chain.pass_count - 1; i++)
    {
       D3DVIEWPORT9   viewport        = {0};
       struct shader_pass *from_pass  = (struct shader_pass*)
-         &chain->chain.passes->data[i];
+         &chain->chain.passes[i];
       struct shader_pass *to_pass    = (struct shader_pass*)
-         &chain->chain.passes->data[i + 1];
+         &chain->chain.passes[i + 1];
 
       IDirect3DTexture9_GetSurfaceLevel(
 			      (LPDIRECT3DTEXTURE9)to_pass->tex, 0, (IDirect3DSurface9**)&target);
@@ -3133,9 +3110,9 @@ static void d3d9_hlsl_renderchain_last(d3d9_video_t *d3d,
       const float *mvp, unsigned out_dims)
 {
    struct shader_pass *last_pass = (struct shader_pass*)
-      &chain->chain.passes->data[chain->chain.passes->count - 1];
+      &chain->chain.passes[chain->chain.pass_count - 1];
    d3d9_hlsl_renderchain_render_pass(d3d, chain, last_pass,
-         chain->chain.passes->count,
+         chain->chain.pass_count,
          VIDEO_SCALE_W(last_dims), VIDEO_SCALE_H(last_dims),
          vp, mvp, out_dims);
 }
@@ -3145,7 +3122,7 @@ static void d3d9_hlsl_renderchain_end(hlsl_renderchain_t *chain)
 {
    chain->chain.frame_count++;
    chain->chain.prev.last_dims[chain->chain.prev.ptr] =
-      chain->chain.passes->data[0].last_dims;
+      chain->chain.passes[0].last_dims;
    chain->chain.prev.ptr = (chain->chain.prev.ptr + 1) & TEXTURESMASK;
 }
 
@@ -3183,8 +3160,7 @@ static bool hlsl_d3d9_renderchain_add_pass(
 
    pass.info                   = *info;
    pass.last_dims              = 0;
-   pass.attrib_map             = (struct unsigned_vector_list*)
-      unsigned_vector_list_new();
+
    pass.pool                   = D3DPOOL_DEFAULT;
 
    {
@@ -3224,8 +3200,8 @@ static bool hlsl_d3d9_renderchain_add_pass(
          VIDEO_SCALE_H(info->tex_dims),
          1,
          D3DUSAGE_RENDERTARGET,
-         (chain->chain.passes->data[
-         chain->chain.passes->count - 1].info.pass->fbo.flags & FBO_SCALE_FLAG_FP_FBO)
+         (chain->chain.passes[
+         chain->chain.pass_count - 1].info.pass->fbo.flags & FBO_SCALE_FLAG_FP_FBO)
          ? D3DFMT_A32B32G32R32F : D3D9_ARGB8888_FORMAT,
          D3DPOOL_DEFAULT,
          (struct IDirect3DTexture9**)&tex, NULL);
@@ -3240,7 +3216,7 @@ static bool hlsl_d3d9_renderchain_add_pass(
    IDirect3DDevice9_SetSamplerState(chain->chain.dev, 0, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
    IDirect3DDevice9_SetTexture(chain->chain.dev, 0, (IDirect3DBaseTexture9*)NULL);
 
-   shader_pass_vector_list_append(chain->chain.passes, pass);
+   chain->chain.passes[chain->chain.pass_count++] = pass;
 
    return true;
 }
@@ -6788,26 +6764,12 @@ static hlsl_renderchain_t *d3d9_hlsl_views_chain_new(d3d9_video_t *d3d,
    unsigned i;
    D3DSURFACE_DESC desc;
    hlsl_renderchain_t *main = (hlsl_renderchain_t*)d3d->renderchain_data;
-   hlsl_renderchain_t *c    = (hlsl_renderchain_t*)calloc(1, sizeof(*c));
+   hlsl_renderchain_t *c    = d3d9_hlsl_alloc_chain(main->chain.pass_count, main->chain.lut_count);
    unsigned tw              = next_pow2(width);
    unsigned th              = next_pow2(height);
 
    if (!c)
       return NULL;
-   c->chain.passes     = shader_pass_vector_list_new();
-   c->chain.luts       = lut_info_vector_list_new();
-   c->chain.bound_tex  = unsigned_vector_list_new();
-   c->chain.bound_vert = unsigned_vector_list_new();
-   if (     !c->chain.passes || !c->chain.luts
-         || !c->chain.bound_tex || !c->chain.bound_vert)
-   {
-      shader_pass_vector_list_free(c->chain.passes);
-      lut_info_vector_list_free(c->chain.luts);
-      unsigned_vector_list_free(c->chain.bound_tex);
-      unsigned_vector_list_free(c->chain.bound_vert);
-      free(c);
-      return NULL;
-   }
    c->chain.dev         = main->chain.dev;
    c->chain.pixel_size  = main->chain.pixel_size;
    c->chain.out_vp      = &c->view_vp;
@@ -6829,13 +6791,13 @@ static hlsl_renderchain_t *d3d9_hlsl_views_chain_new(d3d9_video_t *d3d,
       IDirect3DPixelShader9_AddRef(
             (LPDIRECT3DPIXELSHADER9)c->stock_shader.fprg);
 
-   for (i = 0; i < main->chain.passes->count; i++)
+   for (i = 0; i < main->chain.pass_count; i++)
    {
-      struct shader_pass pass = main->chain.passes->data[i];
+      struct shader_pass pass = main->chain.passes[i];
       pass.last_dims  = 0;
       pass.tex        = NULL;
       pass.vertex_buf = NULL;
-      pass.attrib_map = unsigned_vector_list_new();
+
       pass.info.tex_dims = i ? 0 : VIDEO_SCALE_PACK(tw, th);
       if (pass.vertex_decl)
          IDirect3DVertexDeclaration9_AddRef(pass.vertex_decl);
@@ -6847,7 +6809,7 @@ static hlsl_renderchain_t *d3d9_hlsl_views_chain_new(d3d9_video_t *d3d,
                   4 * sizeof(struct Vertex), D3DUSAGE_WRITEONLY, 0,
                   D3DPOOL_DEFAULT, &pass.vertex_buf, NULL)))
          pass.vertex_buf = NULL;
-      shader_pass_vector_list_append(c->chain.passes, pass);
+      c->chain.passes[c->chain.pass_count++] = pass;
       if (i && !pass.vertex_buf)
          goto error;
    }
@@ -6873,19 +6835,20 @@ static hlsl_renderchain_t *d3d9_hlsl_views_chain_new(d3d9_video_t *d3d,
          goto error;
    }
 
-   for (i = 0; i < main->chain.luts->count; i++)
+   for (i = 0; i < main->chain.lut_count; i++)
    {
-      struct lut_info lut = main->chain.luts->data[i];
+      struct lut_info lut = main->chain.luts[i];
       IDirect3DTexture9_AddRef(lut.tex);
-      lut_info_vector_list_append(c->chain.luts, lut);
+      c->chain.luts[c->chain.lut_count++] = lut;
    }
 
    if (FAILED(IDirect3DTexture9_GetLevelDesc(main->chain.prev.tex[0], 0,
                &desc)))
       goto error;
+   /* Views copied on the GPU, as they lie */
+   c->hw = d3d->views.gpu_copy;
 #ifdef D3D9_HW_RENDER
-   /* A hardware frame's views are copied on the GPU, as they lie */
-   if ((c->hw = d3d->views.hw_frame) && (!d3d->hw.tex
+   if (d3d->views.hw_frame && (!d3d->hw.tex
             || FAILED(IDirect3DTexture9_GetLevelDesc(d3d->hw.tex, 0, &desc))))
       goto error;
 #endif
@@ -6938,24 +6901,38 @@ static void d3d9_hlsl_views_free_chains(d3d9_video_t *d3d, unsigned first)
    }
 }
 
-/* A preset chain for each of the map's views [0, count) that has none,
- * or one made for the other kind of frame */
+/* A preset chain for each of the map's views [0, count) drawn through
+ * the preset that has none, or one made for the other kind of frame or,
+ * copied out of a software frame's texture, for a smaller view */
 static void d3d9_hlsl_views_build_chains(d3d9_video_t *d3d,
       const video_views_map_t *map)
 {
    unsigned i;
-   for (i = 0; i < d3d->views.chains.count && i < map->num_views; i++)
+   unsigned n = MIN(d3d->views.chains.count, map->num_views);
+   d3d->views.chains.preset_failed = false;
+   d3d->views.gpu_copy             = d3d->views.hw_frame;
+   for (i = 0; i < n; i++)
+      if (map->unshaded & (1u << map->views[i].screen))
+         d3d->views.gpu_copy = true;
+   for (i = 0; i < n; i++)
    {
       hlsl_renderchain_t *c = (hlsl_renderchain_t*)
          d3d->views.chains.preset[i];
-      if (c && c->hw != d3d->views.hw_frame)
+      unsigned dims         = c ? c->chain.passes[0].info.tex_dims : 0;
+      if (map->unshaded & (1u << map->views[i].screen))
+         continue;
+      if (c && (   c->hw != d3d->views.gpu_copy
+                || (   c->hw && !d3d->views.hw_frame
+                    && (   map->views[i].width  > VIDEO_SCALE_W(dims)
+                        || map->views[i].height > VIDEO_SCALE_H(dims)))))
       {
          hlsl_d3d9_renderchain_free(c);
          d3d->views.chains.preset[i] = NULL;
       }
-      if (!d3d->views.chains.preset[i])
-         d3d->views.chains.preset[i] = d3d9_hlsl_views_chain_new(d3d, i,
-               map->views[i].width, map->views[i].height);
+      if (     !d3d->views.chains.preset[i]
+            && !(d3d->views.chains.preset[i] = d3d9_hlsl_views_chain_new(d3d,
+               i, map->views[i].width, map->views[i].height)))
+         d3d->views.chains.preset_failed = true;
    }
 }
 
@@ -7004,6 +6981,7 @@ static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
 
 #define D3D9V_FN(name)             d3d9_hlsl_##name
 #define D3D9V_TAG                  "[D3D9 HLSL]"
+#define D3D9V_PER_SCREEN
 #define D3D9V_PRESETS
 #define D3D9V_CHAINS_BUILD(d, map) d3d9_hlsl_views_build_chains(d, map)
 #define D3D9V_CHAINS_FREE(d, first) d3d9_hlsl_views_free_chains(d, first)
@@ -7082,12 +7060,63 @@ end:
       IDirect3DSurface9_Release(t);
    return ok;
 }
+
+/* View @v of the software frame's texture @d->tex drawn into @c's frame
+ * for this draw, texel for texel: the frame is written once, for the
+ * views drawn straight from it, and is no StretchRect source. False if
+ * it can't be. */
+static bool d3d9_hlsl_views_sw_copy(d3d9_video_t *d3d,
+      hlsl_renderchain_t *c, const struct d3d9_views_draw *d,
+      const struct retro_video_view *v)
+{
+   float uv[4], k[4];
+   video_views_rect_t r;
+   LPDIRECT3DSURFACE9 back = NULL;
+   LPDIRECT3DSURFACE9 t    = NULL;
+   unsigned slot           = c->chain.prev.ptr;
+   LPDIRECT3DTEXTURE9 dst  = (LPDIRECT3DTEXTURE9)c->chain.prev.tex[slot];
+   if (     !d->tex || !dst
+         || FAILED(IDirect3DTexture9_GetSurfaceLevel(dst, 0, &t)))
+      return false;
+   if (FAILED(IDirect3DDevice9_GetRenderTarget(d3d->dev, 0, &back)))
+   {
+      IDirect3DSurface9_Release(t);
+      return false;
+   }
+   r.pos  = 0;
+   r.dims = VIDEO_SCALE_PACK(v->width, v->height);
+   /* A larger view this slot held before leaves black behind */
+   if (c->chain.prev.last_dims[slot] != r.dims)
+      IDirect3DDevice9_ColorFill(c->chain.dev, t, NULL, 0);
+   d3d9_hlsl_views_src(d, v, uv, k);
+   IDirect3DDevice9_SetRenderTarget(d3d->dev, 0, t);
+   IDirect3DDevice9_SetRenderState(d3d->dev, D3DRS_ALPHABLENDENABLE, FALSE);
+   IDirect3DDevice9_BeginScene(d3d->dev);
+   IDirect3DDevice9_SetVertexShader(d3d->dev, NULL);
+   IDirect3DDevice9_SetPixelShader(d3d->dev,
+         (LPDIRECT3DPIXELSHADER9)d3d->views.ps[D3D9_VIEWS_PS_RECT]);
+   IDirect3DDevice9_SetPixelShaderConstantF(d3d->dev,
+         d3d->views.ps_reg[D3D9_VIEWS_PS_RECT], k, 1);
+   d3d9_hlsl_views_sample(d3d, d->tex, D3DTEXF_POINT);
+   d3d9_hlsl_views_cut(d3d, &r);
+   d3d9_hlsl_views_quad(d3d, &r, uv, 0);
+   IDirect3DDevice9_EndScene(d3d->dev);
+   IDirect3DDevice9_SetRenderTarget(d3d->dev, 0, back);
+   IDirect3DSurface9_Release(back);
+   IDirect3DSurface9_Release(t);
+   r.dims = d->dims;
+   d3d9_hlsl_views_cut(d3d, &r);
+   IDirect3DDevice9_SetRenderState(d3d->dev, D3DRS_ALPHABLENDENABLE,
+         d3d->views.alpha < 255);
+   return true;
+}
 #endif
 
 /* @c's last pass over @dst, cut to @cut; with @again its frame was run
  * for an earlier placement. Each view of a software frame is written
- * straight from it into the chain's own texture, of a hardware frame
- * copied out of the core's on the GPU. */
+ * straight from it into the chain's own texture, of a hardware frame,
+ * or of a software one beside views drawn straight from it, copied out
+ * of the frame's texture on the GPU. */
 static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
       const struct d3d9_views_draw *d, void *data,
       const video_views_rect_t *dst, const video_views_rect_t *cut,
@@ -7100,12 +7129,12 @@ static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
 
 #ifdef D3D9_HW_RENDER
    /* Made for the other kind of frame: made again on the next */
-   if (c->hw != d3d->views.hw_frame)
+   if (c->hw != d3d->views.gpu_copy)
       return;
 #endif
    if (!again)
    {
-      unsigned old  = c->chain.passes->data[0].info.tex_dims;
+      unsigned old  = c->chain.passes[0].info.tex_dims;
       unsigned size = d->rects[c->view].dims;
 #ifdef D3D9_HW_RENDER
       if (c->hw)
@@ -7114,7 +7143,9 @@ static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
           * map: one larger than them is not drawn */
          if (     v->width  > VIDEO_SCALE_W(old)
                || v->height > VIDEO_SCALE_H(old)
-               || !d3d9_hlsl_views_hw_copy(c, d->tex, v))
+               || !(d3d->views.hw_frame
+                  ? d3d9_hlsl_views_hw_copy(c, d->tex, v)
+                  : d3d9_hlsl_views_sw_copy(d3d, c, d, v)))
             return;
       }
       else
@@ -7122,7 +7153,7 @@ static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
       if (!d3d9_hlsl_renderchain_fit_frame(&c->chain, v->width, v->height))
          return;
       if (     c->sized_dims != size
-            || c->chain.passes->data[0].info.tex_dims != old
+            || c->chain.passes[0].info.tex_dims != old
             || !c->sized_dims)
       {
          c->view_vp.Width  = VIDEO_SCALE_W(size);
@@ -7131,6 +7162,10 @@ static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
                &c->view_vp);
          c->sized_dims     = size;
       }
+      /* Only the last pass is blended at the view's opacity */
+      if (d3d->views.alpha < 255)
+         IDirect3DDevice9_SetRenderState(d3d->dev,
+               D3DRS_ALPHABLENDENABLE, FALSE);
 #ifdef D3D9_HW_RENDER
       /* Read as it was copied: nothing to upload */
       if (c->hw)
@@ -7146,6 +7181,9 @@ static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
       d3d9_hlsl_renderchain_run(d3d, c, (const uint8_t*)d->frame
             + (size_t)v->y * d->pitch + (size_t)v->x * c->chain.pixel_size,
             v->width, v->height, d->pitch, &c->last_dims);
+      if (d3d->views.alpha < 255)
+         IDirect3DDevice9_SetRenderState(d3d->dev,
+               D3DRS_ALPHABLENDENABLE, TRUE);
       c->ran = true;
    }
    else if (!c->ran)
@@ -7160,13 +7198,15 @@ static void d3d9_hlsl_views_draw_pass(d3d9_video_t *d3d,
    d3d9_hlsl_renderchain_last(d3d, c, c->last_dims, &vp, mvp, dst->dims);
 }
 
-/* Past the frame for each view's chain that ran */
-static void d3d9_hlsl_views_end(void **chains)
+/* Past the frame for each view's chain that ran, those in @direct
+ * drawn straight from the frame left out: theirs is the driver */
+static void d3d9_hlsl_views_end(void **chains, unsigned direct)
 {
    unsigned i;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
-      hlsl_renderchain_t *c = (hlsl_renderchain_t*)chains[i];
+      hlsl_renderchain_t *c = (direct & (1u << i)) ? NULL
+         : (hlsl_renderchain_t*)chains[i];
       if (c && c->ran)
       {
          d3d9_hlsl_renderchain_end(c);
@@ -7724,14 +7764,13 @@ static bool d3d9_hlsl_init_chain(d3d9_video_t *d3d,
 
    {
       hlsl_renderchain_t *renderchain =
-         (hlsl_renderchain_t*)calloc(1, sizeof(*renderchain));
+         d3d9_hlsl_alloc_chain(d3d->shader.passes, d3d->shader.luts);
       if (!renderchain)
          return false;
 
-      renderchain->chain.passes     = shader_pass_vector_list_new();
-      renderchain->chain.luts       = lut_info_vector_list_new();
-      renderchain->chain.bound_tex  = unsigned_vector_list_new();
-      renderchain->chain.bound_vert = unsigned_vector_list_new();
+
+
+
 
       renderchain->chain.sw_fb      = &d3d->sw_fb;
       d3d->renderchain_data         = renderchain;
@@ -8260,22 +8299,16 @@ static bool d3d9_hlsl_init_internal(d3d9_video_t *d3d,
    input_driver_video_window(INPUT_WINDOW_WINDOWS, NULL);
 
    {
-      char version_str[128];
       D3DADAPTER_IDENTIFIER9 ident = {0};
 
       IDirect3D9_GetAdapterIdentifier(d3d->d3d9, 0, 0, &ident);
 
-      version_str[0] = '\0';
-
-      snprintf(version_str, sizeof(version_str), "%u.%u.%u.%u",
+      RARCH_LOG("[D3D9 HLSL] Using GPU: \"%s\".\n", ident.Description);
+      RARCH_LOG("[D3D9 HLSL] GPU API Version: %u.%u.%u.%u.\n",
             HIWORD(ident.DriverVersion.HighPart),
             LOWORD(ident.DriverVersion.HighPart),
             HIWORD(ident.DriverVersion.LowPart),
             LOWORD(ident.DriverVersion.LowPart));
-
-      RARCH_LOG("[D3D9 HLSL] Using GPU: \"%s\".\n", ident.Description);
-      RARCH_LOG("[D3D9 HLSL] GPU API Version: %s.\n", version_str);
-      video_driver_set_gpu_api_version_string(version_str);
    }
 
    return true;
@@ -8319,6 +8352,7 @@ static void *d3d9_hlsl_init(const video_info_t *info)
 
    d3d->keep_aspect       = info->force_aspect;
 #ifdef D3D9_VIEWS
+   d3d9_hlsl_views_seed(d3d);
    d3d9_hlsl_views_publish(d3d);
 #endif
 
@@ -8801,25 +8835,34 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
    bool widgets_active                 = video_info->widgets_active;
 #endif
    bool views_per_eye                  = false;
+   bool redraw                         = false;
 #ifdef D3D9_HW_RENDER
    bool hw_frame                       = false;
 #endif
 #ifdef D3D9_VIEWS
    void *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t view_picks;
    bool views                          = false;
+   unsigned views_direct               = 0;
    bool views_blend                    = false;
-   bool views_direct                   = false;
+   bool views_fallback                 = false;
    bool views_ui                       = false;
 #endif
 
+#ifdef D3D9_VIEWS
+   /* Without one, the views may be drawn again from their texture */
+   redraw = !frame && d3d9_hlsl_views_redraw(d3d, video_info, dims);
+#endif
 #ifdef D3D9_HW_RENDER
-   /* The last frame again (menu, pause) comes without one: a hardware
-    * core's is the texture it handed over, if a reset left it any */
-   if (!frame && video_info->frame_repeat && d3d->hw.enable)
+   /* The last frame again (menu, pause, moved views) comes without one:
+    * a hardware core's is the texture it handed over, if a reset left
+    * it any */
+   if (     !frame && (video_info->frame_repeat || redraw)
+         && d3d->hw.enable)
       frame = RETRO_HW_FRAME_BUFFER_VALID;
 #endif
-   if (!frame)
+   if (!frame && !redraw)
       return true;
 
 #ifdef D3D9_HW_RENDER
@@ -8829,7 +8872,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
    /* A frame the core wrote into the lent texture stays where it is */
    {
       hlsl_renderchain_t *_chain = (hlsl_renderchain_t*)d3d->renderchain_data;
-      if (_chain)
+      if (_chain && frame)
          d3d9_sw_fb_settle(&d3d->sw_fb, frame, frame_width, frame_height,
                pitch, _chain->chain.pixel_size,
                _chain->chain.prev.last_dims[_chain->chain.prev.ptr]);
@@ -8845,7 +8888,10 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
 #ifndef _XBOX
       HWND window = win32_get_window();
       if (IsIconic(window))
+      {
+         video_info->frame_not_consumed = true;
          return true;
+      }
 #endif
 
       if (!d3d9_hlsl_restore(d3d))
@@ -8862,7 +8908,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
    {
       hlsl_renderchain_t *_chain = (hlsl_renderchain_t*)d3d->renderchain_data;
       d3d9_hlsl_renderchain_t *chain = &_chain->chain;
-      struct shader_pass *first = &chain->passes->data[0];
+      struct shader_pass *first = &chain->passes[0];
       unsigned dims             = 0;
       D3DSURFACE_DESC desc;
       if (hw_frame)
@@ -8896,17 +8942,17 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
    /* A frame past the size the core declared */
    {
       hlsl_renderchain_t *_chain = (hlsl_renderchain_t*)d3d->renderchain_data;
-      unsigned old_dims = _chain->chain.passes->data[0].info.tex_dims;
+      unsigned old_dims = _chain->chain.passes[0].info.tex_dims;
       if (d3d9_hlsl_renderchain_fit_frame(&_chain->chain,
                frame_width, frame_height))
       {
          /* Passes scaled from it are sized again. */
-         if (_chain->chain.passes->data[0].info.tex_dims != old_dims)
+         if (_chain->chain.passes[0].info.tex_dims != old_dims)
             d3d->should_resize = true;
       }
       else
       {
-         unsigned tex_dims = _chain->chain.passes->data[0].info.tex_dims;
+         unsigned tex_dims = _chain->chain.passes[0].info.tex_dims;
          frame_width       = MIN(frame_width,  VIDEO_SCALE_W(tex_dims));
          frame_height      = MIN(frame_height, VIDEO_SCALE_H(tex_dims));
       }
@@ -8925,21 +8971,30 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
       RARCH_LOG("[D3D9 HLSL] Views' presets have each view of a hardware "
             "frame copied out of the core's texture.\n");
    }
-   /* None handed over: nothing to draw them from */
+   /* None handed over: nothing to draw them from, and FALLBACK keeps
+    * the last frame's answer */
    if (!hw_frame || d3d->hw.tex)
 #endif
-   views = d3d9_hlsl_views_setup(d3d, video_info, msg,
-         d3d->menu && d3d->menu->enabled, &views_blend, &views_direct,
-         view_chains, view_rects);
+   {
+      memset(&view_picks, 0, sizeof(view_picks));
+      views = d3d9_hlsl_views_setup(d3d, video_info, msg,
+            d3d->menu && d3d->menu->enabled, &views_blend, &views_direct,
+            &views_fallback, view_chains, view_rects, &view_picks);
+      if (!video_views_chains_behind(&d3d->views.chains,
+               &video_info->views))
+         retro_atomic_store_release_int(&d3d->views.fallback,
+               views_fallback ? 1 : 0);
+   }
    /* The viewport is the whole window while views draw. */
    if (views != d3d->views.active)
    {
       d3d->views.active  = views;
       d3d->should_resize = true;
    }
-   retro_atomic_store_release_int(&d3d->views.fallback,
-         (video_info->views.num_views && !views) ? 1 : 0);
    d3d9_hlsl_views_publish(d3d);
+   /* Nothing to draw the frame whole from */
+   if (!frame && !views)
+      return true;
 #endif
 
    if (d3d->should_resize)
@@ -8990,7 +9045,7 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
    {
       struct d3d9_views_draw d;
       hlsl_renderchain_t *_chain = (hlsl_renderchain_t*)d3d->renderchain_data;
-      struct shader_pass *first  = &_chain->chain.passes->data[0];
+      struct shader_pass *first  = &_chain->chain.passes[0];
       d.video_info = video_info;
       d.frame      = frame;
       d.rects      = view_rects;
@@ -9005,7 +9060,8 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
          d.tex     = _chain->chain.hw_tex;
       else
 #endif
-      if (views_direct)
+      /* Once for the views drawn from it and the copies out of it */
+      if ((views_direct || d3d->views.gpu_copy) && frame)
       {
          unsigned src_pitch = pitch;
          const uint8_t *src = d3d9_sw_fb_src_begin(&d3d->sw_fb, frame,
@@ -9022,10 +9078,9 @@ static bool d3d9_hlsl_frame_body(void *data, const void *frame,
          }
       }
       if (d.tex)
-         d3d9_hlsl_views_render(d3d, &d, view_chains, views_blend,
-               views_direct);
-      if (!views_direct)
-         d3d9_hlsl_views_end(view_chains);
+         d3d9_hlsl_views_render(d3d, &d, view_chains, &view_picks,
+               views_blend, views_direct);
+      d3d9_hlsl_views_end(view_chains, views_direct);
 #ifdef D3D9_HW_RENDER
       /* views_render unbound it: the core draws into it next */
       _chain->chain.hw_tex = NULL;
@@ -9604,7 +9659,7 @@ static bool d3d9_hlsl_get_current_software_framebuffer(void *data,
 #endif
    return d3d9_sw_fb_lend(&d3d->sw_fb,
          chain->chain.prev.tex[chain->chain.prev.ptr],
-         chain->chain.passes->data[0].info.tex_dims,
+         chain->chain.passes[0].info.tex_dims,
          chain->chain.pixel_size, fb);
 }
 

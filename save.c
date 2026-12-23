@@ -19,7 +19,8 @@
 #include <string.h>
 #include <time.h>
 
-#include <lists/string_list.h>
+#include "savefile_list.h"
+#include "autosave.h"
 #include <streams/interface_stream.h>
 #include <streams/file_stream.h>
 #include <streams/rzip_stream.h>
@@ -55,7 +56,7 @@ struct ram_type
    int type;
 };
 
-static struct string_list *task_save_files = NULL;
+static struct savefile_list *task_save_files = NULL;
 
 #ifdef HAVE_THREADS
 typedef struct autosave autosave_t;
@@ -85,7 +86,6 @@ struct autosave
    retro_atomic_int_t snapshot_requested;
    retro_atomic_int_t quit;
    bool compress;
-   bool ec_inited;
 };
 
 static struct autosave_st autosave_state;
@@ -94,7 +94,7 @@ static struct autosave_st autosave_state;
 /* A console's saves: console 0's are the statics */
 struct save_console
 {
-   struct string_list **files;
+   struct savefile_list **files;
 #ifdef HAVE_THREADS
    struct autosave_st *autosave;
 #endif
@@ -104,7 +104,7 @@ struct save_console
 struct save_console_own
 {
    struct save_console save;
-   struct string_list *files;
+   struct savefile_list *files;
 #ifdef HAVE_THREADS
    struct autosave_st autosave;
 #endif
@@ -138,7 +138,7 @@ static struct save_console *save_console_get(unsigned console)
    return NULL;
 }
 
-static struct string_list **save_console_files(unsigned console)
+static struct savefile_list **save_console_files(unsigned console)
 {
    struct save_console *save = save_console_get(console);
    return save ? save->files : NULL;
@@ -204,7 +204,10 @@ static void autosave_thread(void *data)
             free(file);
             if (written)
             {
-               memcpy(save->buffer, save->snapshot, save->bufsize);
+               /* The next request lends the old image back for capture. */
+               void *previous = save->buffer;
+               save->buffer   = save->snapshot;
+               save->snapshot = previous;
                retry_write = false;
             }
          }
@@ -245,58 +248,31 @@ static autosave_t *autosave_new(const char *path,
       const void *data, size_t len,
       unsigned interval, bool compress)
 {
-   void       *buf               = NULL;
-   autosave_t *handle            = (autosave_t*)malloc(sizeof(*handle));
+   size_t path_bytes = strlen(path) + 1;
+   autosave_t *handle;
+   if (path_bytes > SIZE_MAX - sizeof(*handle) ||
+         len > (SIZE_MAX - sizeof(*handle) - path_bytes) / 2)
+      return NULL;
+   handle = (autosave_t*)malloc(sizeof(*handle) + 2 * len + path_bytes);
    if (!handle)
       return NULL;
 
-   handle->compress              = compress;
-   handle->ec_inited             = false;
+   handle->compress     = compress;
+   handle->bufsize      = len;
+   handle->interval     = interval;
+   handle->retro_buffer = data;
+   handle->buffer       = handle + 1;
+   handle->snapshot     = (char*)handle->buffer + len;
+   /* The worker can outlive the savefile list that supplied this path. */
+   handle->path         = (char*)handle->snapshot + len;
+   memcpy(handle->path, path, path_bytes);
+   memcpy(handle->buffer, data, len);
    retro_atomic_int_init(&handle->quit, 0);
    retro_atomic_int_init(&handle->snapshot_requested, 0);
-   handle->bufsize               = len;
-   handle->interval              = interval;
-   handle->buffer                = NULL;
-   handle->snapshot              = NULL;
-   handle->thread                = NULL;
 
-   handle->retro_buffer          = data;
-   /* Own the path string rather than borrowing it. The caller's
-    * path comes from task_save_files->elems[i].data, freed by
-    * path_deinit_savefile() during the deinit chain. The worker
-    * thread reads handle->path via intfstream_open_*(). Owning
-    * the string keeps the lifetime contract local to
-    * autosave_new/autosave_free rather than depending on top-
-    * level deinit ordering at every call site. */
-   if (!(handle->path = strdup(path)))
-   {
-      free(handle);
-      return NULL;
-   }
-
-   if (!(buf = malloc(len)))
-   {
-      free(handle->path);
-      free(handle);
-      return NULL;
-   }
-
-   handle->buffer                = buf;
-
-   memcpy(handle->buffer, handle->retro_buffer, handle->bufsize);
-
-   handle->snapshot              = malloc(len);
-   if (handle->snapshot)
-      handle->ec_inited          = retro_eventcount_init(&handle->ec);
-
-   if (!handle->snapshot || !handle->ec_inited)
+   if (!retro_eventcount_init(&handle->ec))
    {
       RARCH_ERR("[SRAM] Failed to initialize autosave synchronization primitives.\n");
-      free(handle->snapshot);
-      if (handle->ec_inited)
-         retro_eventcount_free(&handle->ec);
-      free(handle->path);
-      free(handle->buffer);
       free(handle);
       return NULL;
    }
@@ -306,10 +282,7 @@ static autosave_t *autosave_new(const char *path,
    if (!handle->thread)
    {
       RARCH_ERR("[SRAM] Failed to create autosave thread.\n");
-      free(handle->snapshot);
       retro_eventcount_free(&handle->ec);
-      free(handle->path);
-      free(handle->buffer);
       free(handle);
       return NULL;
    }
@@ -329,17 +302,7 @@ static void autosave_free(autosave_t *handle)
    retro_eventcount_notify(&handle->ec);
    sthread_join(handle->thread);
 
-   free(handle->snapshot);
    retro_eventcount_free(&handle->ec);
-
-   if (handle->buffer)
-      free(handle->buffer);
-   handle->buffer = NULL;
-
-   if (handle->path)
-      free(handle->path);
-   handle->path = NULL;
-
    free(handle);
 }
 
@@ -349,26 +312,26 @@ static bool autosave_init_console(unsigned console,
 {
    unsigned i;
    autosave_t **list          = NULL;
-   struct string_list *files  = *save->files;
+   struct savefile_list *files  = *save->files;
    struct autosave_st *st     = save->autosave;
 
    if (autosave_interval < 1 || !files)
       return false;
 
    if (!(list = (autosave_t**)
-      calloc(files->size,
+      calloc(files->count,
             sizeof(*st->list))))
       return false;
 
    st->list = list;
-   st->num  = (unsigned)files->size;
+   st->num  = (unsigned)files->count;
 
-   for (i = 0; i < files->size; i++)
+   for (i = 0; i < files->count; i++)
    {
       retro_ctx_memory_info_t mem_info;
       autosave_t *auto_st = NULL;
-      const char *path    = files->elems[i].data;
-      unsigned    type    = files->elems[i].attr.i;
+      const char *path    = savefile_list_path(files, i);
+      unsigned    type    = savefile_list_slots(files)[i].type;
 
       mem_info.id         = type;
 
@@ -493,10 +456,10 @@ void autosave_unlock(void)
 static bool content_get_memory(unsigned console,
       retro_ctx_memory_info_t *mem_info, struct ram_type *ram, unsigned slot)
 {
-   struct string_list *files = *save_console_files(console);
+   struct savefile_list *files = *save_console_files(console);
 
-   ram->type     = files->elems[slot].attr.i;
-   ram->path     = files->elems[slot].data;
+   ram->type     = savefile_list_slots(files)[slot].type;
+   ram->path     = savefile_list_path(files, slot);
    mem_info->id  = ram->type;
 
    core_get_memory_console(console, mem_info);
@@ -719,7 +682,7 @@ bool event_save_files(bool is_sram_used, bool compress_files,
 {
    unsigned i;
    unsigned console;
-   struct string_list **files;
+   struct savefile_list **files;
    bool ret = true;
 #ifdef HAVE_CHEATS
    cheat_manager_save_game_specific_cheats(path_cheat_database,
@@ -729,7 +692,7 @@ bool event_save_files(bool is_sram_used, bool compress_files,
       return false;
    for (console = 0; console < save_console_end(); console++)
       if ((files = save_console_files(console)) && *files)
-         for (i = 0; i < (*files)->size; i++)
+         for (i = 0; i < (*files)->count; i++)
             if (!content_save_ram_file(console, i, compress_files))
                ret = false;
    return ret;
@@ -740,12 +703,12 @@ bool event_load_save_files_console(unsigned console,
 {
    unsigned i;
    bool ret                   = false;
-   struct string_list **files = save_console_files(console);
+   struct savefile_list **files = save_console_files(console);
 
    if (!files || !*files || is_sram_load_disabled)
       return false;
 
-   for (i = 0; i < (*files)->size; i++)
+   for (i = 0; i < (*files)->count; i++)
       ret |= content_load_ram_file(console, i);
 
    return ret;
@@ -792,15 +755,15 @@ bool content_savefile_is_live(const char *path)
 {
    size_t i;
    unsigned console;
-   struct string_list **files;
+   struct savefile_list **files;
 
    if (!task_save_files || string_is_empty(path))
       return false;
 
    for (console = 0; console < save_console_end(); console++)
       if ((files = save_console_files(console)) && *files)
-         for (i = 0; i < (*files)->size; i++)
-            if (string_is_equal_noncase((*files)->elems[i].data, path))
+         for (i = 0; i < (*files)->count; i++)
+            if (string_is_equal_noncase(savefile_list_path(*files, i), path))
                return true;
 
    return false;
@@ -808,35 +771,23 @@ bool content_savefile_is_live(const char *path)
 
 void path_init_savefile_rtc(const char *savefile_path)
 {
-   union string_list_elem_attr attr;
-   char savefile_name_rtc[PATH_MAX_LENGTH];
-
-   attr.i = RETRO_MEMORY_SAVE_RAM;
-   string_list_append(task_save_files, savefile_path, attr);
-
-   /* Infer .rtc save path from save RAM path. */
-   attr.i = RETRO_MEMORY_RTC;
-   fill_pathname(savefile_name_rtc,
-         savefile_path, ".rtc",
-         sizeof(savefile_name_rtc));
-   string_list_append(task_save_files, savefile_name_rtc, attr);
+   path_init_savefile_rtc_console(0, savefile_path);
 }
 
 void path_deinit_savefile(void)
 {
-   if (task_save_files)
-      string_list_free(task_save_files);
-   task_save_files = NULL;
+   path_deinit_savefile_console(0);
 }
 
 void path_init_savefile_new(void)
 {
-   task_save_files = string_list_new();
+   path_init_savefile_new_console(0);
 }
 
-void *savefile_ptr_get(void)
+void savefile_add(const char *path, unsigned type)
 {
-   return task_save_files;
+   if (task_save_files)
+      savefile_list_append(&task_save_files, path, type);
 }
 
 struct save_console *save_console_new(void)
@@ -861,53 +812,62 @@ void save_console_free(struct save_console *save)
 #ifdef HAVE_THREADS
    autosave_deinit_console(save->autosave);
 #endif
-   string_list_free(*save->files);
+   free(*save->files);
    save_console_records--;
    /* the first member of its save_console_own */
    free(save);
 }
 
-void *savefile_ptr_get_console(unsigned console)
+size_t savefile_count_console(unsigned console)
 {
-   struct string_list **files = save_console_files(console);
-   return files ? *files : NULL;
+   struct savefile_list **files = save_console_files(console);
+   return files && *files ? (*files)->count : 0;
+}
+
+unsigned savefile_memory_type(unsigned console, size_t index)
+{
+   return savefile_list_slots(*save_console_files(console))[index].type;
 }
 
 void path_init_savefile_new_console(unsigned console)
 {
-   struct string_list **files = save_console_files(console);
+   struct savefile_list **files = save_console_files(console);
    if (files)
-      *files = string_list_new();
+      *files = (struct savefile_list*)calloc(1, sizeof(**files));
 }
 
 void path_init_savefile_rtc_console(unsigned console,
       const char *savefile_path)
 {
-   union string_list_elem_attr attr;
-   char savefile_name_rtc[PATH_MAX_LENGTH];
-   struct string_list *files = (struct string_list*)
-      savefile_ptr_get_console(console);
-
-   if (!files)
+   struct savefile_list **files = save_console_files(console);
+   size_t bytes, rtc_capacity, rtc_bytes;
+   char *rtc;
+   if (!files || !savefile_path)
       return;
 
-   attr.i = RETRO_MEMORY_SAVE_RAM;
-   string_list_append(files, savefile_path, attr);
-
-   /* Infer .rtc save path from save RAM path. */
-   attr.i = RETRO_MEMORY_RTC;
-   fill_pathname(savefile_name_rtc,
-         savefile_path, ".rtc",
-         sizeof(savefile_name_rtc));
-   string_list_append(files, savefile_name_rtc, attr);
+   bytes = strlen(savefile_path) + 1;
+   if (bytes > UINT32_MAX - sizeof(".rtc"))
+      return;
+   rtc_capacity = bytes + sizeof(".rtc") - 1;
+   if (rtc_capacity > PATH_MAX_LENGTH)
+      rtc_capacity = PATH_MAX_LENGTH;
+   if (bytes > UINT32_MAX - rtc_capacity ||
+         !savefile_list_reserve(files, 2, bytes + rtc_capacity))
+      return;
+   memcpy(savefile_list_push(*files, RETRO_MEMORY_SAVE_RAM, bytes),
+         savefile_path, bytes);
+   rtc = savefile_list_push(*files, RETRO_MEMORY_RTC, rtc_capacity);
+   rtc_bytes = fill_pathname(rtc, savefile_path, ".rtc", rtc_capacity);
+   if (rtc_bytes < rtc_capacity)
+      (*files)->bytes -= rtc_capacity - rtc_bytes - 1;
 }
 
 void path_deinit_savefile_console(unsigned console)
 {
-   struct string_list **files = save_console_files(console);
+   struct savefile_list **files = save_console_files(console);
    if (files)
    {
-      string_list_free(*files);
+      free(*files);
       *files = NULL;
    }
 }

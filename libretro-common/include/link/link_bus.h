@@ -42,19 +42,24 @@ RETRO_BEGIN_DECLS
 
 #define LINK_BUS_MAX_BUS_PORTS 255
 #define LINK_BUS_IDLE_SPANS    30
+#define LINK_BUS_ASKED_RESERVE 16 /* unanswered messages a reply-only port holds before the bus allocates */
+#define LINK_BUS_OWED_RECORD   21 /* an owed entry's bytes: sender, at, rate, handed */
+/* Bytes a reply-only port's set adds to a save, up to the reserve */
+#define LINK_BUS_ASKED_ROOM    (4 + LINK_BUS_ASKED_RESERVE * LINK_BUS_OWED_RECORD)
 
 typedef struct link_bus link_bus_t;
 
 struct link_bus_counts            /* per call; blocks is never saved or compared */
 {
    uint64_t lowered_promise;        /* repair: a lower promise ignored */
-   uint64_t low_stamp;              /* repair: a stamp raised to the promise */
+   uint64_t low_stamp;              /* repair: a stamp raised to the promise or answered message */
    uint64_t request_past_promise;   /* repair: request granted as the promise */
    uint64_t request_past_frame_end; /* repair: request granted as the frame-end tick */
    uint64_t request_past_earliest;  /* repair: request granted as an advance_multi's earliest promise */
    uint64_t skipped_publish;        /* breach: a frame ended with no frame-end publish */
    uint64_t left_out;               /* breach: an attached port missing from an advance */
    uint64_t misplaced_call;         /* breach: a call made where the header allows none, or on another console's handle */
+   uint64_t refused_reply;          /* breach: a reply-only port's send that answers no owed handed message */
    uint64_t blocks;                 /* mallocs since link_bus_new */
 };
 
@@ -152,6 +157,7 @@ bool link_bus_uncable(link_bus_t *b, unsigned console, unsigned port);
 bool link_bus_hold(link_bus_t *b, unsigned console);
 bool link_bus_unhold(link_bus_t *b, unsigned console);       /* true once asked: it stays held until a step_end can place it */
 bool link_bus_is_held(const link_bus_t *b, unsigned console);
+int link_bus_port_console(const link_bus_t *b, const retro_link_port_t *h); /* -1 for a handle not of this bus */
 void link_bus_renumbered(link_bus_t *b, unsigned console);   /* after retro_unserialize or retro_reset */
 void link_bus_console_gone(link_bus_t *b, unsigned console); /* after retro_unload_game */
 
@@ -170,6 +176,10 @@ uint64_t link_bus_hash(const link_bus_t *b);
 size_t link_bus_dump(const link_bus_t *b, char *s, size_t len);   /* snprintf-like: returns the length needed */
 void link_bus_get_counts(const link_bus_t *b, struct link_bus_counts *out);
 size_t link_bus_journal(const link_bus_t *b, struct link_bus_sent *out, size_t cap); /* returns the total */
+/* Bus-owned, read-only entries; count is optional. NULL when empty.
+ * Borrow only until the next mutating bus call, including reset, load
+ * and free. Read-only inspection calls do not end the borrow. */
+const struct link_bus_sent *link_bus_journal_view(const link_bus_t *b, size_t *count);
 
 RETRO_END_DECLS
 

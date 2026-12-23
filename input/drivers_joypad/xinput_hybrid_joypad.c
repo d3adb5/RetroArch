@@ -28,6 +28,7 @@
 
 /* TODO/FIXME - integrate dinput_joypad into this version */
 
+#include <limits.h>
 #include <stdlib.h>
 #include <stddef.h>
 #include <string.h>
@@ -55,6 +56,7 @@
 #include <queues/task_queue.h>
 
 #include "dinput_joypad.h"
+#include "../common/win_raw_device_list.h"
 
 #ifndef __XINPUT_JOYPAD_H
 #define __XINPUT_JOYPAD_H
@@ -132,11 +134,10 @@ typedef struct
  */
 typedef struct
 {
-   /* xstate as the poll left it, lent to the readers (input_pad_view.h):
+   /* The pad as the poll left it, lent to the readers (input_pad_view.h):
     * the buttons by their index, the d-pad as hat 0, axes 0-3 the
     * sticks and 4 and 5 the triggers */
    input_pad_view_t view;
-   XINPUT_STATE xstate;
    bool         connected;
 } xinput_joypad_state;
 
@@ -152,7 +153,6 @@ typedef uint32_t (__stdcall *XInputGetStateEx_t)(uint32_t, XINPUT_STATE*);
 typedef uint32_t (__stdcall *XInputSetState_t)(uint32_t, XINPUT_VIBRATION*);
 /* Guide button may or may not be available */
 static bool g_xinput_guide_button_supported = false;
-static unsigned g_xinput_num_buttons        = 0;
 static XInputSetState_t g_XInputSetState;
 static XInputGetStateEx_t g_XInputGetStateEx;
 #ifdef _XBOX1
@@ -168,27 +168,6 @@ static bool xinput_active_port[4] = {0};
 
 static unsigned xinput_hotplug_index = 0;
 static unsigned xinput_poll_counter = 0;
-
-/* Buttons are provided by XInput as bits of a uint16.
- * Map from rarch button index (0..10) to a mask to
- * bitwise-& the buttons against.
- * dpad is handled separately. */
-static const uint16_t button_index_to_bitmap_code[] =  {
-   XINPUT_GAMEPAD_A,
-   XINPUT_GAMEPAD_B,
-   XINPUT_GAMEPAD_X,
-   XINPUT_GAMEPAD_Y,
-   XINPUT_GAMEPAD_LEFT_SHOULDER,
-   XINPUT_GAMEPAD_RIGHT_SHOULDER,
-   XINPUT_GAMEPAD_START,
-   XINPUT_GAMEPAD_BACK,
-   XINPUT_GAMEPAD_LEFT_THUMB,
-   XINPUT_GAMEPAD_RIGHT_THUMB
-#ifndef _XBOX
-   ,
-   XINPUT_GAMEPAD_GUIDE
-#endif
-};
 
 #ifndef __DINPUT_JOYPAD_INL_H
 #define __DINPUT_JOYPAD_INL_H
@@ -413,30 +392,26 @@ static bool load_xinput_dll(void)
 }
 #endif
 
-/* xuser's view of what the poll read into its xstate */
-static void xinput_joypad_make_view(xinput_joypad_state *st)
+static void xinput_joypad_make_view(input_pad_view_t *v,
+      const XINPUT_GAMEPAD *pad)
 {
-   unsigned i;
-   const XINPUT_GAMEPAD *pad = &st->xstate.Gamepad;
-   input_pad_view_t *v       = &st->view;
-   uint32_t bits             = 0;
-   int16_t sticks[4];
+   unsigned buttons = pad->wButtons;
+   unsigned mapped;
 
-   for (i = 0; i < g_xinput_num_buttons; i++)
-      if (pad->wButtons & button_index_to_bitmap_code[i])
-         bits |= (1u << i);
-   v->buttons.data[0] = bits;
-   v->hats            = (uint16_t)(
-           ((pad->wButtons & XINPUT_GAMEPAD_DPAD_UP)    ? 1 : 0)
-         | ((pad->wButtons & XINPUT_GAMEPAD_DPAD_DOWN)  ? 2 : 0)
-         | ((pad->wButtons & XINPUT_GAMEPAD_DPAD_LEFT)  ? 4 : 0)
-         | ((pad->wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) ? 8 : 0));
-   sticks[0]          = pad->sThumbLX;
-   sticks[1]          = pad->sThumbLY;
-   sticks[2]          = pad->sThumbRX;
-   sticks[3]          = pad->sThumbRY;
-   for (i = 0; i < 4; i++)
-      v->axes[i]      = (sticks[i] == -32768) ? -32767 : sticks[i];
+   /* A B X Y, shoulders, Start Back L3 R3. Guide already occupies
+    * bit 10 when the extended state function is available. */
+   mapped = ((buttons & 0xf000) >> 12)
+         | ((buttons & 0x0300) >> 4) | ((buttons & 0x00f0) << 2);
+#ifndef _XBOX
+   if (g_xinput_guide_button_supported)
+      mapped |= buttons & XINPUT_GAMEPAD_GUIDE;
+#endif
+   v->buttons.data[0] = mapped;
+   v->hats            = (uint16_t)(buttons & 0x000f);
+   v->axes[0]         = (pad->sThumbLX == -32768) ? -32767 : pad->sThumbLX;
+   v->axes[1]         = (pad->sThumbLY == -32768) ? -32767 : pad->sThumbLY;
+   v->axes[2]         = (pad->sThumbRX == -32768) ? -32767 : pad->sThumbRX;
+   v->axes[3]         = (pad->sThumbRY == -32768) ? -32767 : pad->sThumbRY;
    /* a trigger, 0 to 255, as 0 to 32767 */
    v->axes[4]         = (int16_t)(pad->bLeftTrigger  * 32767 / 255);
    v->axes[5]         = (int16_t)(pad->bRightTrigger * 32767 / 255);
@@ -444,18 +419,8 @@ static void xinput_joypad_make_view(xinput_joypad_state *st)
 
 #endif
 
-/* Per-enumeration snapshot of RAWINPUT HID devices, built by the walk
- * before IDirectInput8_EnumDevices() and freed after it returns, and
- * kept in the job rather than a global: a walk the task queue let go
- * of may still be running when the next one starts. The old code
- * re-fetched the entire raw device list and re-queried
- * RIDI_DEVICEINFO for every device once per enumerated pad -
- * O(pads x devices) queries against the device stack. The snapshot
- * reduces that to one RIDI_DEVICEINFO query per HID device per
- * enumeration; the RIDI_DEVICENAME / "IG_" check is resolved lazily
- * and memoized, so name queries keep the old behavior (only
- * VID/PID-matched devices) but now happen at most once per device
- * across all pads. */
+/* Each enumeration owns its HID snapshot. Only unfamiliar product
+ * GUIDs need it, and only matching VID/PID pairs need a path query. */
 typedef struct
 {
    HANDLE hDevice;
@@ -463,64 +428,83 @@ typedef struct
    int8_t is_ig;   /* -1 = not yet checked, 0 = no, 1 = yes */
 } dinput_hid_dev_cache_entry_t;
 
-static void dinput_hid_dev_cache_build(struct dinput_enum_job *job)
+#define DINPUT_LOCAL_DEVICES 32
+#define DINPUT_HID_CACHE_PENDING UINT_MAX
+
+static void dinput_hid_dev_cache_build(struct dinput_enum_job *job,
+      dinput_hid_dev_cache_entry_t *local_hid)
 {
+   RAWINPUTDEVICELIST local_raw[DINPUT_LOCAL_DEVICES];
+   PRAWINPUTDEVICELIST raw_devs;
+   dinput_hid_dev_cache_entry_t *hid = local_hid;
+   UINT num_raw_devs;
    unsigned i;
-   unsigned num_raw_devs              = 0;
-   PRAWINPUTDEVICELIST raw_devs       = NULL;
-   dinput_hid_dev_cache_entry_t *hid  = NULL;
 
    job->hid_cache     = NULL;
    job->hid_cache_cnt = 0;
 
-   /* Go through RAWINPUT (WinXP and later) to find HID devices. */
-   if ((GetRawInputDeviceList(NULL, &num_raw_devs,
-               sizeof(RAWINPUTDEVICELIST)) == (UINT)-1) || (!num_raw_devs))
+   raw_devs = win_raw_device_list_read(local_raw, ARRAY_SIZE(local_raw),
+         &num_raw_devs);
+   if (!raw_devs)
       return;
-
-   if (!(raw_devs = (PRAWINPUTDEVICELIST)
-         malloc(sizeof(RAWINPUTDEVICELIST) * num_raw_devs)))
-      return;
-
-   if (GetRawInputDeviceList(raw_devs, &num_raw_devs,
-            sizeof(RAWINPUTDEVICELIST)) == (UINT)-1)
+   if (!num_raw_devs)
+      goto done;
+   if (num_raw_devs > DINPUT_LOCAL_DEVICES)
    {
-      free(raw_devs);
-      return;
-   }
+      /* Compact the heap list in place when each output fits in one
+       * consumed record. The snapshot then owns it until cache_free. */
+      if (raw_devs != local_raw && sizeof(*hid) <= sizeof(*raw_devs))
+         hid = (dinput_hid_dev_cache_entry_t*)raw_devs;
+      else
+      {
+         /* The raw list also includes keyboards and mice. Only HID
+          * devices need space in the separate cache. */
+         unsigned hid_count = 0;
+         for (i = 0; i < num_raw_devs; i++)
+            if (raw_devs[i].dwType == RIM_TYPEHID)
+               hid_count++;
 
-   if (!(hid = (dinput_hid_dev_cache_entry_t*)
-         malloc(sizeof(*hid) * num_raw_devs)))
-   {
-      free(raw_devs);
-      return;
+         if (hid_count > DINPUT_LOCAL_DEVICES)
+         {
+            if (hid_count > (size_t)-1 / sizeof(*hid))
+               goto done;
+            if (!(hid = (dinput_hid_dev_cache_entry_t*)
+                     malloc(hid_count * sizeof(*hid))))
+               goto done;
+         }
+      }
    }
 
    for (i = 0; i < num_raw_devs; i++)
    {
+      HANDLE raw_handle = raw_devs[i].hDevice;
       RID_DEVICE_INFO rdi;
       UINT rdi_size = sizeof(rdi);
 
       rdi.cbSize    = rdi_size;
 
       if (   (raw_devs[i].dwType == RIM_TYPEHID)
-          && (GetRawInputDeviceInfoA(raw_devs[i].hDevice,
+          && (GetRawInputDeviceInfoA(raw_handle,
               RIDI_DEVICEINFO, &rdi, &rdi_size) != ((UINT)-1)))
       {
          dinput_hid_dev_cache_entry_t *e = &hid[job->hid_cache_cnt++];
-         e->hDevice = raw_devs[i].hDevice;
+         e->hDevice = raw_handle;
          e->vidpid  = MAKELONG(rdi.hid.dwVendorId, rdi.hid.dwProductId);
          e->is_ig   = -1;
       }
    }
 
-   free(raw_devs);
    job->hid_cache = hid;
+done:
+   if (raw_devs != local_raw && (void*)raw_devs != job->hid_cache)
+      free(raw_devs);
 }
 
-static void dinput_hid_dev_cache_free(struct dinput_enum_job *job)
+static void dinput_hid_dev_cache_free(struct dinput_enum_job *job,
+      dinput_hid_dev_cache_entry_t *local_hid)
 {
-   free(job->hid_cache);
+   if (job->hid_cache != local_hid)
+      free(job->hid_cache);
    job->hid_cache     = NULL;
    job->hid_cache_cnt = 0;
 }
@@ -530,22 +514,39 @@ static void dinput_hid_dev_cache_free(struct dinput_enum_job *job)
  * information can not be found from DirectInput). */
 static bool dinput_hid_dev_cache_is_ig(dinput_hid_dev_cache_entry_t *e)
 {
-   UINT name_size = 0;
-   char *dev_name = NULL;
+   char path[MAX_PATH];
+   char *dev_name = path;
+   UINT capacity  = sizeof(path);
+   UINT name_size = capacity;
+   UINT result;
 
    if (e->is_ig >= 0)
       return (e->is_ig == 1);
 
    e->is_ig = 0;
-   if (   (GetRawInputDeviceInfoA(e->hDevice,
-           RIDI_DEVICENAME, NULL, &name_size) != ((UINT)-1))
-       && ((dev_name = (char*)malloc(name_size)) != NULL)
-       && (GetRawInputDeviceInfoA(e->hDevice,
-           RIDI_DEVICENAME, dev_name, &name_size) != ((UINT)-1))
-       && win_pad_path_is_xinput(dev_name))
-      e->is_ig = 1;
+   result = GetRawInputDeviceInfoA(e->hDevice, RIDI_DEVICENAME,
+         dev_name, &name_size);
+   if (result == (UINT)-1)
+   {
+      /* Device paths can exceed MAX_PATH. Ask for the full size
+       * independently of the size left by a failed read. */
+      name_size = 0;
+      if (GetRawInputDeviceInfoA(e->hDevice, RIDI_DEVICENAME,
+               NULL, &name_size) == (UINT)-1 || name_size <= capacity)
+         return false;
+      capacity = name_size;
+      if (!(dev_name = (char*)malloc(capacity)))
+         return false;
+      result = GetRawInputDeviceInfoA(e->hDevice, RIDI_DEVICENAME,
+            dev_name, &name_size);
+   }
 
-   if (dev_name)
+   if (result && result != (UINT)-1)
+   {
+      dev_name[capacity - 1] = '\0';
+      e->is_ig = win_pad_path_is_xinput(dev_name);
+   }
+   if (dev_name != path)
       free(dev_name);
    return (e->is_ig == 1);
 }
@@ -575,10 +576,12 @@ static bool guid_is_xinput_device(struct dinput_enum_job *job,
          return true;
    }
 
-   /* Consult the per-enumeration HID device snapshot. If the
-    * snapshot could not be built, this reports 'not XInput' - the
-    * same result the old per-pad code produced when the raw device
-    * list queries failed. */
+   /* Building clears the pending count even on failure, so an empty
+    * or unavailable list is queried only once per enumeration. */
+   if (job->hid_cache_cnt == DINPUT_HID_CACHE_PENDING)
+      dinput_hid_dev_cache_build(job,
+            (dinput_hid_dev_cache_entry_t*)job->hid_cache);
+
    for (i = 0; i < job->hid_cache_cnt; i++)
    {
       dinput_hid_dev_cache_entry_t *e =
@@ -599,7 +602,6 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
     * snapshot the job took at init; the main thread sees none of it
     * until the job's callback moves it over. */
    struct dinput_enum_job *job    = (struct dinput_enum_job*)p;
-   bool is_xinput_pad;
    LPDIRECTINPUTDEVICE8 dev       = NULL;
    struct dinput_joypad_data *pad = NULL;
    unsigned idx;
@@ -607,11 +609,26 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
    if (retro_atomic_load_acquire_int(&job->abandoned) || job->cnt == MAX_USERS)
       return DIENUM_STOP;
 
-   while (!job->xinput_connected[job->next_xuser] && job->next_xuser < 3)
-      job->next_xuser++;
-
    idx = job->cnt;
    pad = &job->pads[idx];
+   pad->vid = inst->guidProduct.Data1 & 0xFFFF;
+   pad->pid = inst->guidProduct.Data1 >> 16;
+
+   /* XInput supplies both state and rumble. Only the identity from
+    * DirectInput enumeration is needed for a mapped controller. */
+   if (     job->block_xinput
+         && job->next_xuser < ARRAY_SIZE(job->xinput_connected)
+         && guid_is_xinput_device(job, &inst->guidProduct))
+   {
+      while (job->next_xuser < ARRAY_SIZE(job->xinput_connected)
+            && !job->xinput_connected[job->next_xuser])
+         job->next_xuser++;
+      if (job->next_xuser < ARRAY_SIZE(job->xinput_connected))
+      {
+         job->xuser[idx] = (int)job->next_xuser++;
+         goto enum_iteration_done;
+      }
+   }
 
 #ifdef __cplusplus
    if (FAILED(IDirectInput8_CreateDevice(
@@ -622,24 +639,6 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
 #endif
       return DIENUM_CONTINUE;
 
-   pad->joy_name          =
-      strdup((const char*)inst->tszProductName);
-   pad->joy_friendly_name =
-      strdup((const char*)inst->tszInstanceName);
-
-   pad->vid = inst->guidProduct.Data1 & 0xFFFF;
-   pad->pid = inst->guidProduct.Data1 >> 16;
-
-   is_xinput_pad            =    job->block_xinput
-                              && guid_is_xinput_device(job, &inst->guidProduct);
-
-   if (is_xinput_pad)
-   {
-      if (job->next_xuser < 4)
-         job->xuser[idx] = (int)job->next_xuser++;
-      goto enum_iteration_done;
-   }
-
    /* Another program reads it and stands in for it (Steam Input), or
     * a pad already listed, on its other link */
    pad->link_addr = dinput_pad_link_addr(dev, pad->vid, pad->pid);
@@ -647,8 +646,6 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
          || dinput_pad_is_link(job->pads, job->cnt, pad->link_addr))
    {
       IDirectInputDevice8_Release(dev);
-      free(pad->joy_name);
-      free(pad->joy_friendly_name);
       memset(pad, 0, sizeof(*pad));
       return DIENUM_CONTINUE;
    }
@@ -664,6 +661,8 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
    dinput_create_rumble_effects(pad, dev);
 
 enum_iteration_done:
+   /* Only accepted pads outlive the enumeration callback. */
+   dinput_pad_copy_names(pad, inst);
    pad->joypad = dev;
    job->cnt++;
    return DIENUM_CONTINUE;
@@ -671,18 +670,16 @@ enum_iteration_done:
 
 static void dinput_enum_hybrid_run(struct dinput_enum_job *job)
 {
-   /* Build the RAWINPUT HID device snapshot consulted by
-    * guid_is_xinput_device() for the duration of this enumeration.
-    * EnumDevices() walks the whole HID/PnP tree synchronously and
-    * can stall for seconds if a device driver stack (e.g. Bluetooth)
-    * is still coming up after a fresh boot - which is exactly why
-    * this runs on the task queue instead of blocking startup. */
-   dinput_hid_dev_cache_build(job);
+   /* EnumDevices calls back synchronously, so the first lookup can
+    * borrow this storage until the walk returns. */
+   dinput_hid_dev_cache_entry_t local_hid[DINPUT_LOCAL_DEVICES];
+   job->hid_cache     = local_hid;
+   job->hid_cache_cnt = DINPUT_HID_CACHE_PENDING;
 
    IDirectInput8_EnumDevices(job->ctx, DI8DEVCLASS_GAMECTRL,
          enum_joypad_cb_hybrid, job, DIEDFL_ATTACHEDONLY);
 
-   dinput_hid_dev_cache_free(job);
+   dinput_hid_dev_cache_free(job, local_hid);
 }
 
 /* Main thread: fire autoconfiguration for the published pads (both
@@ -697,7 +694,7 @@ static void dinput_enum_hybrid_autoconf_flush(void)
    {
       int xuser = g_xinput_pad_indexes[i];
 
-      if (!g_pads[i].joypad)
+      if (xuser < 0 && !g_pads[i].joypad)
          continue;
 
       if (xuser > -1)
@@ -740,8 +737,6 @@ static void dinput_joypad_init_hybrid(void *data)
    int i;
    struct dinput_enum_job *job = NULL;
 
-   for (i = 0; i < MAX_USERS; ++i)
-      g_xinput_pad_indexes[i] = -1;
    memset(g_pads, 0, sizeof(g_pads));
    g_joypad_cnt = 0;
 
@@ -765,6 +760,8 @@ static const char *xinput_joypad_name(unsigned pad)
 {
    /* On platforms with dinput support, we are able
     * to get a name from the device itself */
+   if (pad >= g_joypad_cnt && pad < MAX_USERS && g_xinput_pad_indexes[pad] >= 0)
+      return "XInput Controller";
    return dinput_joypad_name(pad);
 }
 
@@ -834,19 +831,13 @@ static void *xinput_joypad_init(void *data)
    /* Zero out the states. */
    for (i = 0; i < 4; ++i)
    {
-      g_xinput_states[i].xstate.dwPacketNumber        = 0;
-      g_xinput_states[i].xstate.Gamepad.wButtons      = 0;
-      g_xinput_states[i].xstate.Gamepad.bLeftTrigger  = 0;
-      g_xinput_states[i].xstate.Gamepad.bRightTrigger = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbLX      = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbLY      = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbRX      = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbRY      = 0;
       memset(&g_xinput_states[i].view, 0, sizeof(g_xinput_states[i].view));
       g_xinput_states[i].connected                    =
          !(g_XInputGetStateEx(i, &dummy_state) == ERROR_DEVICE_NOT_CONNECTED);
    }
 
+   for (i = 0; i < MAX_USERS; ++i)
+      g_xinput_pad_indexes[i] = -1;
    for (i = 0; i < 4; ++i)
       xinput_active_port[i] = false;
 
@@ -882,9 +873,6 @@ static void *xinput_joypad_init(void *data)
 #ifdef __WINRT__
 succeeded:
 #endif
-   /* non-hat button. */
-   g_xinput_num_buttons = g_xinput_guide_button_supported ? 11 : 10;
-
 #ifdef XINPUT_RUMBLE_THREAD
    xinput_rumble_start();
 #endif
@@ -892,9 +880,6 @@ succeeded:
    return (void*)-1;
 
 error:
-   /* non-hat button. */
-   g_xinput_num_buttons = g_xinput_guide_button_supported ? 11 : 10;
-
    return NULL;
 }
 
@@ -951,172 +936,107 @@ static int16_t xinput_joypad_state_func(
    return v ? input_pad_view_state(v, joypad_info, joykeys, joyaxes) : 0;
 }
 
+/* DirectInput enumerates all pads, so its port can differ from the
+ * XInput user when both kinds of controller are attached. */
+static unsigned xinput_hybrid_port(unsigned xuser)
+{
+   unsigned port;
+   for (port = 0; port < MAX_USERS; port++)
+      if (g_xinput_pad_indexes[port] == (int)xuser)
+         return port;
+   return MAX_USERS;
+}
+
 static void xinput_joypad_poll(void)
 {
-   int i;
+   unsigned i;
+   unsigned probe_port = 4;
+   bool scan_all = false;
+
+   dinput_enum_job_poll();
+
 #ifdef __WINRT__
-   bool has_active_ports = false;
+   scan_all = !g_dinput_enum_inflight;
+   for (i = 0; i < 4; i++)
+      if (xinput_active_port[i])
+         scan_all = false;
 #endif
 
-   /* Publishes the pads of a walk that has ended since last frame. */
-   dinput_enum_job_poll();
-   
-   /* Hotplugging detection: scanning one port at a time every few frames,
-    * to avoid polling overload and framerate drops. */
-   xinput_poll_counter++;
-   if (xinput_poll_counter >= 15)
+   /* Wait for enumeration to publish the initial port assignments. */
+   if (!g_dinput_enum_inflight && ++xinput_poll_counter >= 15)
    {
       xinput_poll_counter = 0;
-      /* Defer hotplug detection while the initial enumeration task
-       * is still running: active-port marking happens when it is
-       * published, and probing before that would autoconfigure the
-       * same port twice. */
-      if (g_dinput_enum_inflight)
-         return;
-      if (!xinput_active_port[xinput_hotplug_index])
+      /* Spend the probe on an idle slot. Live pads already get a read. */
+      for (i = 0; i < 4; i++)
       {
-         XINPUT_STATE tmp_state;
-         DWORD result = g_XInputGetStateEx(xinput_hotplug_index, &tmp_state);
-         if (result == ERROR_SUCCESS)
+         unsigned slot = xinput_hotplug_index;
+         xinput_hotplug_index = (slot + 1) % 4;
+         if (!xinput_active_port[slot])
          {
-            /* Recover the identity from the DirectInput cross-reference
-             * the way dinput_enum_hybrid_autoconf_flush() does, rather
-             * than reporting 0/0.
-             *
-             * g_pads[] is indexed by enumeration order and
-             * g_xinput_pad_indexes[] maps that to the XInput user
-             * index, so the two are only interchangeable when every
-             * enumerated pad is an XInput pad. Search for the entry
-             * that maps to this user rather than indexing g_pads[] by
-             * it, which would pull another device's name as soon as a
-             * DirectInput-only pad is enumerated alongside. */
-            const char *name = NULL;
-            int32_t vid      = 0;
-            int32_t pid      = 0;
-            unsigned p;
-
-            for (p = 0; p < g_joypad_cnt; p++)
-            {
-               if (     g_pads[p].joypad
-                     && g_xinput_pad_indexes[p]
-                           == (int)xinput_hotplug_index)
-               {
-                  name = g_pads[p].joy_name;
-                  vid  = g_pads[p].vid;
-                  pid  = g_pads[p].pid;
-                  break;
-               }
-            }
-
-            /* No entry: the pad appeared after the last enumeration and
-             * DirectInput has not seen it, so there is nothing to
-             * recover. Fall back to what XInput alone can report. */
-            if (!name)
-               name = xinput_joypad_name(xinput_hotplug_index);
-
-            input_autoconfigure_connect(
-               name,
-               NULL, NULL,
-               xinput_joypad.ident,
-               xinput_hotplug_index,
-               vid,
-               pid);
-
-            xinput_active_port[xinput_hotplug_index] = true;
+            probe_port = slot;
+            break;
          }
       }
-         xinput_hotplug_index = (xinput_hotplug_index + 1) % 4;
    }
 
-#ifdef __WINRT__
-   for (i = 0; i < 4; ++i)
-   {
-      if (xinput_active_port[i])
-         has_active_ports = true;
-   }
-#endif
-
-   for (i = 0; i < 4; ++i)
+   for (i = 0; i < 4; i++)
    {
       DWORD status;
       XINPUT_STATE tmp_xstate;
-      bool success, new_connected;
-      xinput_joypad_state *state;
-       /* On UWP, controllers may become available after initialization.
-       * If no ports are currently active, we need to poll all ports
-       * to catch any late arriving controllers. */
-#ifdef __WINRT__
-      if (!xinput_active_port[i] && has_active_ports)
-         continue;
-#else
-      if (!xinput_active_port[i])
-         continue;
-#endif
+      xinput_joypad_state *state = &g_xinput_states[i];
 
-      state         = &g_xinput_states[i];
-      /* Read into a temporary: XInputGetStateEx() writing directly
-       * into the cached state would leave it indeterminate if the
-       * call fails partway. */
-      status        = g_XInputGetStateEx(i, &tmp_xstate);
-      success       = (status == ERROR_SUCCESS);
-      new_connected = (status != ERROR_DEVICE_NOT_CONNECTED);
+      if (!xinput_active_port[i] && i != probe_port && !scan_all)
+         continue;
 
-      if (success)
-         state->xstate = tmp_xstate;
-      else
+      status = g_XInputGetStateEx(i, &tmp_xstate);
+      if (status == ERROR_SUCCESS)
       {
-         /* Any status other than ERROR_DEVICE_NOT_CONNECTED leaves
-          * the pad marked connected, so the cached state would keep
-          * reporting the buttons held at the last good read - see
-          * the matching comment in xinput_joypad.c */
-         state->xstate.dwPacketNumber        = 0;
-         state->xstate.Gamepad.wButtons      = 0;
-         state->xstate.Gamepad.bLeftTrigger  = 0;
-         state->xstate.Gamepad.bRightTrigger = 0;
-         state->xstate.Gamepad.sThumbLX      = 0;
-         state->xstate.Gamepad.sThumbLY      = 0;
-         state->xstate.Gamepad.sThumbRX      = 0;
-         state->xstate.Gamepad.sThumbRY      = 0;
+         xinput_joypad_make_view(&state->view, &tmp_xstate.Gamepad);
+         state->connected = true;
+         if (!xinput_active_port[i])
+         {
+            unsigned port = xinput_hybrid_port(i);
+            /* A pad first seen after enumeration needs its own free port. */
+            if (port == MAX_USERS)
+            {
+               for (port = g_joypad_cnt; port < MAX_USERS; port++)
+                  if (g_xinput_pad_indexes[port] < 0)
+                     break;
+               if (port == MAX_USERS)
+                  continue;
+               g_xinput_pad_indexes[port] = (int)i;
+            }
+            xinput_active_port[i] = true;
+            input_autoconfigure_connect(xinput_joypad_name(port),
+                  NULL, NULL, xinput_joypad.ident, port,
+                  port < g_joypad_cnt ? g_pads[port].vid : 0,
+                  port < g_joypad_cnt ? g_pads[port].pid : 0);
+         }
       }
-      xinput_joypad_make_view(state);
-
-      if (new_connected != state->connected)
+      else if (xinput_active_port[i])
       {
-         state->connected = new_connected;
-         if (!success)
-            input_autoconfigure_disconnect(i, xinput_joypad_name(i));
+         /* A transient error releases controls without removing the pad. */
+         memset(&state->view, 0, sizeof(state->view));
+         if (status == ERROR_DEVICE_NOT_CONNECTED)
+         {
+            unsigned port = xinput_hybrid_port(i);
+            state->connected = false;
+            xinput_active_port[i] = false;
+            if (port < MAX_USERS)
+            {
+               input_autoconfigure_disconnect(port, xinput_joypad_name(port));
+               if (port >= g_joypad_cnt)
+                  g_xinput_pad_indexes[port] = -1;
+            }
+         }
       }
    }
 
-   for (i = 0; i < MAX_USERS; i++)
+   for (i = 0; i < g_joypad_cnt; i++)
    {
-      HRESULT ret;
-      struct dinput_joypad_data *pad  = &g_pads[i];
-      bool                    polled  = g_xinput_pad_indexes[i] < 0;
-      if (!polled || !pad || !pad->joypad)
-         continue;
-
-      /* nothing held, hats centred, unless the pad reads */
-      dinput_pad_release_state(pad);
-
-      /* If this fails, something *really* bad must have happened. */
-      if (FAILED(IDirectInputDevice8_Poll(pad->joypad)))
-         if (
-                  FAILED(IDirectInputDevice8_Acquire(pad->joypad))
-               || FAILED(IDirectInputDevice8_Poll(pad->joypad))
-            )
-            continue;
-
-      ret = IDirectInputDevice8_GetDeviceState(pad->joypad,
-            sizeof(DIJOYSTATE2), &pad->joy_state);
-
-      if (ret == DIERR_INPUTLOST || ret == DIERR_NOTACQUIRED)
-      {
-         dinput_pad_release_state(pad);
-         input_autoconfigure_disconnect(i, g_pads[i].joy_friendly_name);
-      }
-      else
-         dinput_pad_make_view(pad);
+      struct dinput_joypad_data *pad = &g_pads[i];
+      if (g_xinput_pad_indexes[i] < 0 && pad->joypad && !dinput_pad_poll(pad))
+         input_autoconfigure_disconnect(i, pad->joy_friendly_name);
    }
 }
 
@@ -1169,14 +1089,6 @@ static void xinput_joypad_destroy(void)
 
    for (i = 0; i < 4; ++i)
    {
-      g_xinput_states[i].xstate.dwPacketNumber        = 0;
-      g_xinput_states[i].xstate.Gamepad.wButtons      = 0;
-      g_xinput_states[i].xstate.Gamepad.bLeftTrigger  = 0;
-      g_xinput_states[i].xstate.Gamepad.bRightTrigger = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbLX      = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbLY      = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbRX      = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbRY      = 0;
       memset(&g_xinput_states[i].view, 0, sizeof(g_xinput_states[i].view));
       g_xinput_states[i].connected                    = false;
    }

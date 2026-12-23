@@ -108,11 +108,8 @@ static void sanitize_to_string(char *s, const char *lbl, size_t len)
 static void action_get_title_fill_search_filter_default(
       enum msg_hash_enums lbl, char *s, size_t len)
 {
-   /* Copy label value */
-   strlcpy(s, msg_hash_to_str(lbl), len);
-
-   /* Add current search terms */
-   menu_entries_search_append_terms_string(s, len);
+   size_t used = strlcpy(s, msg_hash_to_str(lbl), len);
+   menu_entries_search_append_terms_len(s, len, used);
 }
 
 #define DEFAULT_TITLE_SEARCH_FILTER_MACRO(func_name, lbl) \
@@ -122,12 +119,41 @@ static void action_get_title_fill_search_filter_default(
    return 0; \
 }
 
+/* Append the path and search terms in the remaining title space. */
+static void menu_title_path_search(char *s, size_t len, const char *path,
+      bool abbreviate)
+{
+   size_t used;
+#ifdef HAVE_NFSCLIENT
+   used = menu_displaylist_nfs_title_path(s, len, path);
+   if (used)
+   {
+      menu_entries_search_append_terms_len(s, len, used);
+      return;
+   }
+#endif
+#if TARGET_OS_IPHONE
+   if (abbreviate)
+   {
+      used = fill_pathname_abbreviate_special(s, path, len);
+      menu_entries_search_append_terms_len(s, len, used);
+      return;
+   }
+#else
+   (void)abbreviate;
+#endif
+   used = strlcpy(s, path, len);
+   menu_entries_search_append_terms_len(s, len, used);
+}
+
 static void action_get_title_fill_path_search_filter_default(
       const char *path, enum msg_hash_enums lbl, char *s, size_t len)
 {
    size_t _len       = 0;
    const char *title = msg_hash_to_str(lbl);
 
+   if (!len)
+      return;
    if (title && *title != '\0')
    {
       _len = strlcpy(s, title, len);
@@ -141,15 +167,12 @@ static void action_get_title_fill_path_search_filter_default(
       }
    }
 
-   if (path && *path != '\0')
-   {
-#ifdef HAVE_NFSCLIENT
-      if (!menu_displaylist_nfs_title_path(s + _len, len - _len, path))
-#endif
-         _len += strlcpy(s + _len, path, len - _len);
-   }
-
-   menu_entries_search_append_terms_string(s, len);
+   if (path && *path)
+      menu_title_path_search(s + _len, len - _len, path, false);
+   else if (_len)
+      menu_entries_search_append_terms_len(s, len, _len);
+   else
+      menu_entries_search_append_terms_string(s, len);
 }
 
 #define DEFAULT_FILL_TITLE_SEARCH_FILTER_MACRO(func_name, lbl) \
@@ -197,6 +220,7 @@ static const title_enum_map_t title_enum_map[] = {
    { MENU_ENUM_LABEL_DEFERRED_ONSCREEN_OVERLAY_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_ONSCREEN_OVERLAY_SETTINGS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_OSK_OVERLAY_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_OSK_OVERLAY_SETTINGS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_OVERLAY_LIGHTGUN_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_OVERLAY_LIGHTGUN_SETTINGS, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_DEFERRED_OVERLAY_EDITOR_LIST, MENU_ENUM_LABEL_VALUE_OVERLAY_EDITOR, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_OVERLAY_MOUSE_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_OVERLAY_MOUSE_SETTINGS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_MENU_VIEWS_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_MENU_VIEWS_SETTINGS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_SETTINGS_VIEWS_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_SETTINGS_VIEWS_SETTINGS, TITLE_VARIANT_PLAIN },
@@ -223,6 +247,8 @@ static const title_enum_map_t title_enum_map[] = {
    { MENU_ENUM_LABEL_DEFERRED_NETPLAY_BAN_LIST, MENU_ENUM_LABEL_VALUE_NETPLAY_BAN, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_NETPLAY_LOBBY_FILTERS_LIST, MENU_ENUM_LABEL_VALUE_NETPLAY_LOBBY_FILTERS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_SUBSYSTEM_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_SUBSYSTEM_SETTINGS, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_DEFERRED_SESSION_SETUP, MENU_ENUM_LABEL_VALUE_SESSION_SETUP, TITLE_VARIANT_PLAIN },
+   { MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST, MENU_ENUM_LABEL_VALUE_SESSION_CORE, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_NETWORK_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_NETWORK_SETTINGS, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_LAKKA_SERVICES_LIST, MENU_ENUM_LABEL_VALUE_LAKKA_SERVICES, TITLE_VARIANT_PLAIN },
    { MENU_ENUM_LABEL_DEFERRED_USER_SETTINGS_LIST, MENU_ENUM_LABEL_VALUE_USER_SETTINGS, TITLE_VARIANT_PLAIN },
@@ -399,14 +425,30 @@ static const title_enum_map_t title_enum_map[] = {
    { MENU_ENUM_LABEL_PLAYLISTS_TAB, MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB, TITLE_VARIANT_PLAIN },
 };
 
+typedef struct menu_cbs_title_info
+{
+   enum msg_hash_enums type;
+   int (*cb)(const char *path, const char *label,
+         unsigned type, char *s, size_t len);
+} menu_cbs_title_info_t;
+
+static enum msg_hash_enums menu_cbs_title_info_row(const void *rows, size_t i)
+{
+   return ((const menu_cbs_title_info_t*)rows)[i].type;
+}
+
+static enum msg_hash_enums menu_cbs_title_enum_row(const void *rows, size_t i)
+{
+   return (enum msg_hash_enums)((const title_enum_map_t*)rows)[i].label;
+}
+
 static const title_enum_map_t *title_enum_lookup(const char *label)
 {
-   size_t i;
-   for (i = 0; i < ARRAY_SIZE(title_enum_map); i++)
-      if (string_is_equal(label, msg_hash_to_str(
-                  (enum msg_hash_enums)title_enum_map[i].label)))
-         return &title_enum_map[i];
-   return NULL;
+   static uint16_t slots[512];
+   static menu_label_index_t ix = MENU_LABEL_INDEX(slots);
+   int row = menu_label_index_find(&ix, title_enum_map,
+         ARRAY_SIZE(title_enum_map), menu_cbs_title_enum_row, label);
+   return row < 0 ? NULL : &title_enum_map[row];
 }
 
 static int action_get_title_from_enum(
@@ -717,29 +759,30 @@ static int action_get_title_deferred_playlist_list(const char *path, const char 
 
       if (playlist_file && *playlist_file)
       {
+         size_t used;
          if (string_is_equal_noncase(path_get_extension(playlist_file),
                   "lpl"))
          {
             if (string_is_equal(playlist_file, FILE_PATH_CONTENT_HISTORY))
-               strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_HISTORY_TAB), len);
+               used = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_HISTORY_TAB), len);
             else if (string_is_equal(playlist_file, FILE_PATH_CONTENT_FAVORITES))
-               strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES_TAB), len);
+               used = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES_TAB), len);
             else if (string_is_equal(playlist_file, FILE_PATH_CONTENT_IMAGE_HISTORY))
-               strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGES_TAB), len);
+               used = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGES_TAB), len);
             else if (string_is_equal(playlist_file, FILE_PATH_CONTENT_MUSIC_HISTORY))
-               strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MUSIC_TAB), len);
+               used = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MUSIC_TAB), len);
             else if (string_is_equal(playlist_file, FILE_PATH_CONTENT_VIDEO_HISTORY))
-               strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_TAB), len);
+               used = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_TAB), len);
             else
-               fill_pathname(s, playlist_file, "", len);
+               used = fill_pathname(s, playlist_file, "", len);
          }
          /* This should never happen, but if it does just set
           * the label to the file name (it's better than nothing...) */
          else
-            strlcpy(s, playlist_file, len);
+            used = strlcpy(s, playlist_file, len);
 
          /* Add current search terms */
-         menu_entries_search_append_terms_string(s, len);
+         menu_entries_search_append_terms_len(s, len, used);
       }
    }
 
@@ -1016,7 +1059,10 @@ static int action_get_sideload_core_list(const char *path, const char *label,
 static int action_get_title_default(const char *path, const char *label,
       unsigned menu_type, char *s, size_t len)
 {
-   size_t _len = strlcpy(s,
+   size_t _len;
+   if (!len)
+      return 0;
+   _len = strlcpy(s,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SELECT_FILE), len);
    if (_len >= len)
       _len = len - 1;
@@ -1029,16 +1075,10 @@ static int action_get_title_default(const char *path, const char *label,
          _len       += 2;
          s[_len]     = '\0';
       }
-#ifdef HAVE_NFSCLIENT
-      if (!menu_displaylist_nfs_title_path(s + _len, len - _len, path))
-#endif
-#if TARGET_OS_IPHONE
-         fill_pathname_abbreviate_special(s + _len, path, len - _len);
-#else
-         strlcpy(s + _len, path, len - _len);
-#endif
+      menu_title_path_search(s + _len, len - _len, path, true);
    }
-   menu_entries_search_append_terms_string(s, len);
+   else
+      menu_entries_search_append_terms_len(s, len, _len);
    return 0;
 }
 
@@ -1046,16 +1086,16 @@ static int action_get_title_group_settings(const char *path, const char *label,
       unsigned menu_type, char *s, size_t len)
 {
    unsigned i;
-   typedef struct title_info_list
+   typedef struct menu_cbs_title_info
    {
       enum msg_hash_enums type;
       enum msg_hash_enums val;
       bool is_playlist_tab;
-   } title_info_list_t;
+   } menu_cbs_title_info_t;
    /* Note: MENU_ENUM_LABEL_HORIZONTAL_MENU *is* a playlist
     * tab, but its actual title is set elsewhere - so treat
     * it as a generic top-level item */
-   static const title_info_list_t info_list[] = {
+   static const menu_cbs_title_info_t info_list[] = {
       {MENU_ENUM_LABEL_MAIN_MENU,             MENU_ENUM_LABEL_VALUE_MAIN_MENU,             false },
       {MENU_ENUM_LABEL_HISTORY_TAB,           MENU_ENUM_LABEL_VALUE_HISTORY_TAB,           true  },
       {MENU_ENUM_LABEL_FAVORITES_TAB,         MENU_ENUM_LABEL_VALUE_FAVORITES_TAB,         true  },
@@ -1131,8 +1171,8 @@ static int action_get_title_video_screen_settings_list(
 {
    unsigned screen = menu_setting_video_screen_page(path);
    if (screen < RETRO_VIDEO_VIEWS_MAX)
-      snprintf(s, len, msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS), screen + 1);
+      video_driver_screen_label(screen, msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS), s, len);
    return 0;
 }
 #endif
@@ -1149,18 +1189,37 @@ static int action_get_title_video_hdr_display_settings_list(
 }
 #endif
 
+/* The screen as its page names it, and the row, for the screen the
+ * menu keeps while the Shader row's list goes through directories */
+static int action_get_title_video_screen_shader_list(
+      const char *path, const char *label,
+      unsigned menu_type, char *s, size_t len)
+{
+   size_t _len;
+   menu_handle_t *menu = menu_state_get_ptr()->driver_data;
+   if (     !s || !menu
+         || menu->scratchpad.unsigned_var >= RETRO_VIDEO_VIEWS_MAX)
+      return 0;
+   _len = video_driver_screen_label(menu->scratchpad.unsigned_var,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS),
+         s, len);
+   if (_len + STRLEN_CONST(": ") < len)
+   {
+      memcpy(s + _len, ": ", STRLEN_CONST(": "));
+      _len += STRLEN_CONST(": ");
+      strlcpy(s + _len, msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SHADER), len - _len);
+   }
+   menu_entries_search_append_terms_string(s, len);
+   return 1;
+}
+
 static int menu_cbs_init_bind_title_compare_label(menu_file_list_cbs_t *cbs,
       const char *label)
 {
-   unsigned i;
-   typedef struct title_info_list
-   {
-      enum msg_hash_enums type;
-      int (*cb)(const char *path, const char *label,
-            unsigned type, char *s, size_t len);
-   } title_info_list_t;
+   int row;
 
-   static const title_info_list_t info_list[] = {
+   static const menu_cbs_title_info_t info_list[] = {
       {MENU_ENUM_LABEL_DEFERRED_REMAPPINGS_PORT_LIST,                 action_get_title_remap_port},
       {MENU_ENUM_LABEL_DEFERRED_CORE_INFORMATION_LIST,                action_get_core_information_list},
 #ifdef HAVE_MIST
@@ -1239,11 +1298,13 @@ static int menu_cbs_init_bind_title_compare_label(menu_file_list_cbs_t *cbs,
       }
    }
 
-   for (i = 0; i < ARRAY_SIZE(info_list); i++)
    {
-      if (string_is_equal(label, msg_hash_to_str(info_list[i].type)))
+      static uint16_t slots[256];
+      static menu_label_index_t ix = MENU_LABEL_INDEX(slots);
+      if ((row = menu_label_index_find(&ix, info_list,
+               ARRAY_SIZE(info_list), menu_cbs_title_info_row, label)) >= 0)
       {
-         BIND_ACTION_GET_TITLE(cbs, info_list[i].cb);
+         BIND_ACTION_GET_TITLE(cbs, info_list[row].cb);
          return 0;
       }
    }
@@ -1287,15 +1348,9 @@ static int menu_cbs_init_bind_title_compare_type(menu_file_list_cbs_t *cbs,
 int menu_cbs_init_bind_title(menu_file_list_cbs_t *cbs,
       const char *path, const char *label, unsigned type, size_t idx)
 {
-   unsigned i;
-   typedef struct title_info_list
-   {
-      enum msg_hash_enums type;
-      int (*cb)(const char *path, const char *label,
-            unsigned type, char *s, size_t len);
-   } title_info_list_t;
+   int row;
 
-   static const title_info_list_t info_list[] = {
+   static const menu_cbs_title_info_t info_list[] = {
 #ifdef HAVE_AUDIOMIXER
       {MENU_ENUM_LABEL_DEFERRED_MIXER_STREAM_SETTINGS_LIST,                                 action_get_title_mixer_stream_actions},
 #endif
@@ -1303,6 +1358,7 @@ int menu_cbs_init_bind_title(menu_file_list_cbs_t *cbs,
       {MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_SPECIAL,                                  action_get_title_dropdown_item},
       {MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_AUDIO_DEVICE,                             action_get_title_dropdown_item},
       {MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_MIDI_DEVICE,                              action_get_title_dropdown_item},
+      {MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST,                                  action_get_title_video_screen_shader_list},
 #ifdef HAVE_MICROPHONE
       {MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_MICROPHONE_DEVICE,                        action_get_title_dropdown_item},
 #endif
@@ -1347,11 +1403,13 @@ int menu_cbs_init_bind_title(menu_file_list_cbs_t *cbs,
    if (menu_cbs_init_bind_title_compare_type(cbs, type) == 0)
       return 0;
 
-   for (i = 0; i < ARRAY_SIZE(info_list); i++)
    {
-      if (string_is_equal(label, msg_hash_to_str(info_list[i].type)))
+      static uint16_t slots[64];
+      static menu_label_index_t ix = MENU_LABEL_INDEX(slots);
+      if ((row = menu_label_index_find(&ix, info_list,
+               ARRAY_SIZE(info_list), menu_cbs_title_info_row, label)) >= 0)
       {
-         BIND_ACTION_GET_TITLE(cbs, info_list[i].cb);
+         BIND_ACTION_GET_TITLE(cbs, info_list[row].cb);
          return 0;
       }
    }

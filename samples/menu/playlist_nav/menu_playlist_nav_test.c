@@ -39,7 +39,7 @@
 #include <sys/stat.h>
 
 #include <boolean.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 #include <vfs/vfs_implementation.h>
@@ -141,24 +141,33 @@ static void saf_vfs_install(void)
 /* Fixtures                                                           */
 /* ------------------------------------------------------------------ */
 
-static bool write_playlist(const char *path, const char *content_dir,
-      unsigned entries)
+static bool write_playlist_order(const char *path, const char *content_dir,
+      unsigned entries, bool reverse_titles)
 {
    unsigned i;
    FILE *f = fopen(path, "wb");
    if (!f)
       return false;
-   fprintf(f, "{\n  \"version\": \"1.5\",\n  \"items\": [\n");
+   fprintf(f, "{\n  \"version\": \"1.5\",\n");
+   if (reverse_titles)
+      fprintf(f, "  \"sort_mode\": %u,\n", (unsigned)PLAYLIST_SORT_MODE_OFF);
+   fprintf(f, "  \"items\": [\n");
    for (i = 0; i < entries; i++)
       fprintf(f,
             "    { \"path\": \"%s/game%05u.bin\", \"label\": \"%s %05u\","
             " \"core_path\": \"DETECT\", \"core_name\": \"DETECT\","
             " \"crc32\": \"00000000|crc\", \"db_name\": \"t.lpl\" }%s\n",
-            content_dir, i, content_dir + 7, i,
+            content_dir, i, content_dir + 7, reverse_titles ? entries - i - 1 : i,
             (i + 1 < entries) ? "," : "");
    fprintf(f, "  ]\n}\n");
    fclose(f);
    return true;
+}
+
+static bool write_playlist(const char *path, const char *content_dir,
+      unsigned entries)
+{
+   return write_playlist_order(path, content_dir, entries, false);
 }
 
 /* As write_playlist, but recording a base_content_directory - the
@@ -200,7 +209,7 @@ static bool write_view(const char *path)
 }
 /* ------------------------------------------------------------------ */
 
-static file_list_t *selection_buf(void)
+static menu_rows_t *selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -213,8 +222,8 @@ static size_t open_playlists_screen(void)
 {
    menu_displaylist_info_t info;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
-   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *buf           = selection_buf();
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
    settings_t *settings       = config_get_ptr();
 
    if (!buf || !menu_stack)
@@ -249,7 +258,7 @@ static size_t open_playlists_screen(void)
 static bool press_ok_on_match(const char *needle, bool match_label)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
+   menu_rows_t *buf           = selection_buf();
    size_t i;
 
    if (!buf)
@@ -301,7 +310,11 @@ static void run_frame(void)
 static unsigned run_until_loaded(void)
 {
    unsigned frames = 0;
-   while (playlist_init_cached_pending() && frames < 100000)
+   /* The read, then the rows a large playlist fills in a time budget
+    * a frame: a slow machine is still filling when the read is done */
+   while (   (playlist_init_cached_pending()
+            || menu_displaylist_staged_pending())
+         && frames < 100000)
    {
       run_frame();
       frames++;
@@ -314,7 +327,7 @@ static unsigned run_until_loaded(void)
  * titles identify it. */
 static const char *first_label(void)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    if (!buf || !buf->size)
       return NULL;
    return buf->list[0].label ? buf->list[0].label : "";
@@ -353,7 +366,7 @@ static void lane_never_empty(void)
 static void lane_entry_past_end(void)
 {
    unsigned had     = failures;
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    menu_entry_t entry;
 
    CHECK(buf && buf->size > 0, "no entry list to read past");
@@ -376,8 +389,8 @@ static size_t open_screen(enum menu_displaylist_ctl_state type,
 {
    menu_displaylist_info_t info;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
-   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *buf           = selection_buf();
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
 
    if (!buf || !menu_stack)
       return 0;
@@ -490,7 +503,7 @@ static void press_back(void)
 /* The row of @leaf in the list on screen. */
 static size_t row_of(const char *leaf)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    size_t i;
    for (i = 0; buf && i < buf->size; i++)
       if (buf->list[i].path && strstr(buf->list[i].path, leaf))
@@ -553,7 +566,9 @@ static void lane_restored_selection_clamped(void)
 }
 
 /* A selection restored while the playlist is still being read - the
- * list a "Loading" placeholder - is kept for the full list. */
+ * list a "Loading" placeholder - is kept for the full list.  5000
+ * entries take frames to fill on any machine, so the selection is
+ * also past the first batch while the rest are filled in. */
 static void lane_restored_selection_kept_through_load(void)
 {
    unsigned had               = failures;
@@ -562,13 +577,13 @@ static void lane_restored_selection_kept_through_load(void)
 
    config_get_ptr()->uints.menu_remember_selection = MENU_REMEMBER_SELECTION_ALWAYS;
    snprintf(keep, sizeof(keep), "%s/ac_keep.lpl", fixture_dir);
-   if (!write_playlist(keep, "/games/keep", 1500))
+   if (!write_playlist(keep, "/games/keep", 5000))
       return;
 
    open_playlists_screen();
    CHECK(open_from_playlists("ac_keep.lpl"), "could not open ac_keep");
    run_until_loaded();
-   set_selection(700);
+   set_selection(3000);
    press_back();
 
    /* another playlist in between, so the next open reads again */
@@ -581,9 +596,9 @@ static void lane_restored_selection_kept_through_load(void)
          "the reopen did not read in the background, so this lane does "
          "not reach the placeholder it exists for");
    run_until_loaded();
-   CHECK(selection_buf() && selection_buf()->size > 700, "ac_keep did not load");
-   CHECK(menu_st->selection_ptr == 700,
-         "ac_keep reopened on entry %lu, not 700",
+   CHECK(selection_buf() && selection_buf()->size > 3000, "ac_keep did not load");
+   CHECK(menu_st->selection_ptr == 3000,
+         "ac_keep reopened on entry %lu, not 3000",
          (unsigned long)menu_st->selection_ptr);
    press_back();
 
@@ -743,8 +758,8 @@ static void lane_saved_view_opens_explore(void)
 #ifdef HAVE_LIBRETRODB
    unsigned had               = failures;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
-   struct item_file *top      = NULL;
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+   struct menu_row *top      = NULL;
 
    CHECK(open_playlists_screen() > 0, "the Playlists screen was empty");
    CHECK(press_ok_on_match(".lvw", true),
@@ -814,7 +829,7 @@ static bool search_for(const char *term)
 static const char *selected_title(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
+   menu_rows_t *buf           = selection_buf();
    if (!buf || menu_st->selection_ptr >= buf->size)
       return "";
    return buf->list[menu_st->selection_ptr].path
@@ -921,7 +936,7 @@ static bool write_core_playlist(const char *path, unsigned mode,
  * is sorted, so the rows are not in the order it was written in. */
 static const char *title_for(const char *path)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    size_t i;
    for (i = 0; buf && i < buf->size; i++)
    {
@@ -931,6 +946,105 @@ static const char *title_for(const char *path)
          return buf->list[i].path;
    }
    return NULL;
+}
+
+static void lane_staged_title_order(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   size_t count = MENU_FILEBROWSER_ROW_BATCH * 3;
+   unsigned remember = config_get_ptr()->uints.menu_remember_selection;
+   size_t preview_row = 7;
+   size_t index = 0;
+   char path[700];
+   menu_rows_t *list;
+   snprintf(path, sizeof(path), "%s/staged_title.lpl", fixture_dir);
+   config_get_ptr()->uints.menu_remember_selection = MENU_REMEMBER_SELECTION_ALWAYS;
+   CHECK(write_playlist_order(path, "/games/reverse", (unsigned)count, true),
+         "cannot write staged title fixture");
+   open_playlists_screen();
+   CHECK(open_from_playlists("staged_title.lpl"), "cannot open staged title fixture");
+   run_until_loaded();
+   menu_displaylist_playlist_view_set_title_order(true);
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   run_frame();
+   list = selection_buf();
+   CHECK(list && list->size == MENU_FILEBROWSER_ROW_BATCH + 1
+         && menu_displaylist_staged_pending(), "refresh exposed %u rows",
+         (unsigned)(list ? list->size : 0));
+   if (list && list->size == MENU_FILEBROWSER_ROW_BATCH + 1)
+   {
+      set_selection(preview_row);
+      index = list->list[preview_row].entry_idx;
+      CHECK(index == MENU_FILEBROWSER_ROW_BATCH - preview_row - 1,
+            "partial list has wrong title order");
+      run_until_loaded();
+      list = selection_buf();
+      CHECK(list && list->size == count && menu_st->selection_ptr == count - index - 1
+            && list->list[menu_st->selection_ptr].entry_idx == index,
+            "adoption: size %u, row %u, index %u, wanted index %u",
+            (unsigned)(list ? list->size : 0), (unsigned)menu_st->selection_ptr,
+            (unsigned)(list && menu_st->selection_ptr < list->size ? list->list[menu_st->selection_ptr].entry_idx : 0), (unsigned)index);
+   }
+   config_get_ptr()->uints.menu_remember_selection = remember;
+   menu_displaylist_playlist_view_set_title_order(false);
+   run_until_loaded();
+   press_back();
+   unlink(path);
+}
+
+static void lane_temporary_playlist_sort(void)
+{
+   const char *titles[] = { "Zulu", "Beta", "Alpha", "beta" };
+   char path[700];
+   menu_rows_t *list;
+   size_t i, selected;
+   FILE *f;
+   snprintf(path, sizeof(path), "%s/view_order.lpl", fixture_dir);
+   f = fopen(path, "wb");
+   CHECK(f != NULL, "cannot create view order fixture");
+   if (!f)
+      return;
+   fprintf(f, "{\"version\":\"1.5\",\"sort_mode\":%u,\"items\":[",
+         (unsigned)PLAYLIST_SORT_MODE_OFF);
+   for (i = 0; i < ARRAY_SIZE(titles); i++)
+      fprintf(f, "%s{\"path\":\"/games/%u.rom\",\"label\":\"%s\","
+            "\"core_name\":\"DETECT\",\"core_path\":\"DETECT\"}",
+            i ? "," : "", (unsigned)i, titles[i]);
+   fputs("]}", f);
+   fclose(f);
+   open_playlists_screen();
+   CHECK(open_from_playlists("view_order.lpl"), "could not open view order fixture");
+   run_until_loaded();
+   list = selection_buf();
+   CHECK(list && list->size == ARRAY_SIZE(titles), "missing view order entries");
+   if (list && list->size == ARRAY_SIZE(titles))
+   {
+      const menu_file_list_cbs_t *binding = (const menu_file_list_cbs_t*)
+            list->list[0].actiondata;
+      CHECK(binding && binding->shared_binding && binding->data.binding_refs == list->size,
+            "playlist rows should share one binding");
+      for (i = 1; i < list->size; i++)
+         CHECK(list->list[i].actiondata == binding, "unexpected private playlist binding");
+      {
+         const struct playlist_entry *entry = NULL;
+         playlist_get_index(playlist_get_cached(), 0, &entry);
+         CHECK(entry && list->list[0].label == entry->path,
+               "unchanged playlist path should use the load store");
+      }
+      selected = menu_displaylist_playlist_view_sort(list, 3, true);
+      CHECK(list->list[0].entry_idx == 2 && list->list[1].entry_idx == 1
+            && list->list[2].entry_idx == 3 && list->list[3].entry_idx == 0,
+            "title order or equal-title order is wrong");
+      CHECK(selected == 2 && string_is_equal(list->list[selected].label,
+               "/games/3.rom"), "equal titles lost the selected game's identity");
+      selected = menu_displaylist_playlist_view_sort(list, 0, false);
+      CHECK(selected == 2 && string_is_equal(list->list[selected].label,
+               "/games/2.rom"), "restoring order selected another game");
+      for (i = 0; i < list->size; i++)
+         CHECK(list->list[i].entry_idx == i, "playlist order was not restored");
+   }
+   press_back();
+   unlink(path);
 }
 
 /* With the core name shown after each title, it follows the label as
@@ -999,7 +1113,7 @@ static void lane_info_entry_without_path(void)
 {
    unsigned had               = failures;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf;
+   menu_rows_t *buf;
    playlist_config_t cfg;
    char lpl[700];
    char want[256];
@@ -1143,6 +1257,8 @@ int main(int argc, char *argv[])
    lane_search_cancel_restores_selection(MENU_REMEMBER_SELECTION_OFF);
    lane_search_cancel_restores_selection(MENU_REMEMBER_SELECTION_ALWAYS);
    lane_inline_core_name();
+   lane_temporary_playlist_sort();
+   lane_staged_title_order();
    lane_info_entry_without_path();
 
    CHECK(saf_read_calls > 0,

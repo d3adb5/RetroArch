@@ -32,6 +32,7 @@
 #include "../../../menu/menu_input.h"
 #include "../../../network/netplay/netplay.h"
 #include "../../../tasks/tasks_internal.h"
+#include "../../../frontend/clipboard.h"
 
 static settings_t        settings;
 static runloop_state_t   runloop_st;
@@ -83,9 +84,6 @@ bool core_set_controller_port_device(retro_ctx_controller_info_t *pad)
 bool retroarch_ctl(enum rarch_ctl_state state, void *data)
 { (void)state; (void)data; return false; }
 /* config_file.c's #include and #reference, which no test reaches */
-void path_linked_list_free(struct path_linked_list *l) { (void)l; }
-void path_linked_list_add_path(struct path_linked_list *l, char *path)
-{ (void)l; (void)path; }
 void fill_pathname_resolve_relative(char *s, const char *ref,
       const char *in, size_t len)
 { (void)ref; strlcpy(s, in, len); }
@@ -99,18 +97,18 @@ size_t fill_pathname_join_delim(char *s, const char *dir,
 /* configuration.c's bind names, for the hotkeys the tests name */
 bool input_config_bind_map_get_valid(unsigned i)
 { return i < RARCH_BIND_LIST_END; }
+#define TEST_BIND(id, name) [id] = { .base = name, .base_size = sizeof(name) }
+const struct input_bind_map input_config_bind_map[RARCH_BIND_LIST_END_NULL] = {
+   TEST_BIND(RARCH_ENABLE_HOTKEY, "enable_hotkey"),
+   TEST_BIND(RARCH_FAST_FORWARD_KEY, "toggle_fast_forward"),
+   TEST_BIND(RARCH_MENU_TOGGLE, "menu_toggle"),
+   TEST_BIND(RETRO_DEVICE_ID_JOYPAD_L3, "l3"),
+   TEST_BIND(RETRO_DEVICE_ID_JOYPAD_R3, "r3")
+};
+#undef TEST_BIND
 const char *input_config_bind_map_get_base(unsigned i)
 {
-   switch (i)
-   {
-      case RARCH_ENABLE_HOTKEY:    return "enable_hotkey";
-      case RARCH_FAST_FORWARD_KEY: return "toggle_fast_forward";
-      case RARCH_MENU_TOGGLE:      return "menu_toggle";
-      case RETRO_DEVICE_ID_JOYPAD_L3: return "l3";
-      case RETRO_DEVICE_ID_JOYPAD_R3: return "r3";
-      default:                     break;
-   }
-   return NULL;
+   return i < RARCH_BIND_LIST_END ? input_config_bind_map[i].base : NULL;
 }
 bool video_driver_has_focus(void) { return true; }
 /* netplay on: the ports are the session's */
@@ -133,10 +131,18 @@ bool video_driver_translate_coord_viewport(struct video_viewport *vp,
 struct menu_state *menu_state_get_ptr(void) { return &t_menu_st; }
 /* names coming to be shared or parting: the menu is not linked */
 void menu_driver_pads_alike_changed(void) { }
+/* The keyboard's copy and paste shortcuts: no clipboard here */
+bool frontend_clipboard_set_text(const char *text) { (void)text; return false; }
+bool frontend_clipboard_read_text(frontend_clipboard_reader_t reader,
+      void *userdata) { (void)reader; (void)userdata; return false; }
+bool menu_picker_clipboard_shortcut(bool paste) { (void)paste; return false; }
+bool menu_path_clipboard_shortcut(bool paste) { (void)paste; return false; }
+bool menu_driver_paste_load_content(void) { return false; }
+bool menu_driver_copy_viewer_image(void) { return false; }
 /* input_keymaps.c is not linked: the keys the entries here name */
 const struct input_key_map input_config_key_map[] = {
    { "f", RETROK_f },
-   { NULL, RETROK_UNKNOWN } };
+   { "", RETROK_UNKNOWN } };
 bool menu_input_dialog_get_display_kb(void) { return false; }
 void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation)
@@ -206,11 +212,14 @@ void input_openxr_slot_connected(unsigned slot, const char *provider)
 void input_openxr_reannounce(void) { }
 #endif
 
-/* Slot n holds t_buttons[n] and pushes axis t_axis_held[n] all the
- * way; every slot's profile has the RetroPad's ids as its buttons and
+/* Slot n holds t_buttons[n] and pushes axis t_axis_held[n] by
+ * t_axis_pull[n] (all the way unless a test says); every slot's profile has the RetroPad's ids as its buttons and
  * L2 and R2 as axes 4 and 5, unless a test gives it another. */
 static uint32_t t_buttons[MAX_USERS];
 static uint32_t t_axis_held[MAX_USERS];
+static int16_t  t_axis_pull[MAX_USERS];
+/* the reads of each slot's held axis */
+static unsigned t_axis_reads[MAX_USERS];
 /* the button reads of each slot, apart from its RetroPad's */
 static unsigned t_button_reads[MAX_USERS];
 static unsigned t_rumbled[MAX_USERS];
@@ -253,8 +262,11 @@ static int16_t t_state(rarch_joypad_info_t *joypad_info,
 }
 static int16_t t_axis(unsigned port, uint32_t joyaxis)
 {
-   return (port < MAX_USERS && joyaxis != AXIS_NONE
-         && t_axis_held[port] == joyaxis) ? 0x7fff : 0;
+   if (port >= MAX_USERS || joyaxis == AXIS_NONE
+         || t_axis_held[port] != joyaxis)
+      return 0;
+   t_axis_reads[port]++;
+   return t_axis_pull[port];
 }
 static void t_poll(void) { }
 static bool t_rumble(unsigned pad, enum retro_rumble_effect effect,
@@ -329,6 +341,8 @@ static void t_reset(void)
          INPUT_DEVICE_RESERVATION_NONE;
       settings.arrays.input_reserved_devices[u][0]    = '\0';
       t_axis_held[u]    = AXIS_NONE;
+      t_axis_pull[u]    = 0x7fff;
+      t_axis_reads[u]   = 0;
       t_button_reads[u] = 0;
    }
    for (u = 0; u < MAX_USERS; u++)
@@ -353,6 +367,7 @@ static void t_reset(void)
    settings.uints.input_rumble_gain               = 100;
    settings.uints.input_menu_toggle_gamepad_combo = INPUT_COMBO_NONE;
    settings.floats.input_axis_threshold           = 0.5f;
+   settings.floats.input_analog_sensitivity       = 1.0f;
    settings.bools.input_hotkey_follows_player1    = false;
    settings.bools.input_hotkey_device_merge       = false;
    settings.bools.input_all_users_control_menu    = false;
@@ -1153,6 +1168,17 @@ static void test_place_again_never_in_effect(void)
 static void test_place_again_reserved(void)
 {
    t_reset();
+   settings.uints.input_device_reservation_type[0] =
+      INPUT_DEVICE_RESERVATION_PREFERRED;
+   strlcpy(settings.arrays.input_reserved_devices[0], "Pad",
+         sizeof(settings.arrays.input_reserved_devices[0]));
+   t_dev(0, "Other", 0, 0);
+   t_dev(1, "Pad", 1, 1);
+   t_place_again(1);
+   CHECK(t_user_of(1) == 0,
+         "an unrelated pad without IDs blocked a name reservation");
+
+   t_reset();
    settings.uints.input_device_reservation_type[1] =
       INPUT_DEVICE_RESERVATION_PREFERRED;
    strlcpy(settings.arrays.input_reserved_devices[1], "0001:0001 Pad",
@@ -1402,6 +1428,167 @@ static void test_remap_join(void)
          "First Press: the sharer's remap is not core port 1's");
    CHECK(t_remap_join(false) == T_B,
          "the identity map: the sharer's remap is not core port 1's");
+}
+
+/* Core port @port's analog button @id, read as a new frame's. */
+static int16_t t_read_analog_button(unsigned port, unsigned id)
+{
+   input_driver_state_t *st = input_state_get_ptr();
+   memset(&st->frame_valid, 0, sizeof(st->frame_valid));
+   return input_driver_state_wrapper(port, RETRO_DEVICE_ANALOG,
+         RETRO_DEVICE_INDEX_ANALOG_BUTTON, id);
+}
+
+/* User 0's triggers as a config has them: usable, nothing of their
+ * own, so the profile's axes are behind them. */
+static void t_triggers_usable(void)
+{
+   settings.bools.input_remap_binds_enable = true;
+   input_binds_kept_invalidate();
+   input_config_binds[0][RETRO_DEVICE_ID_JOYPAD_L2].attr =
+      RETRO_KEYBIND_ATTR(RETROK_UNKNOWN, NO_BTN, true);
+   input_config_binds[0][RETRO_DEVICE_ID_JOYPAD_R2].attr =
+      RETRO_KEYBIND_ATTR(RETROK_UNKNOWN, NO_BTN, true);
+}
+
+/* A trigger pulled short of its press, remapped onto the other: the
+ * other has the pull as its pressure from 0, and is not pressed. The
+ * pressure stopped at the press before. */
+static void test_remap_trigger_partial(void)
+{
+   int16_t r2;
+   t_reset();
+   settings.uints.input_remap_ids[0][RETRO_DEVICE_ID_JOYPAD_L2] =
+      RETRO_DEVICE_ID_JOYPAD_R2;
+   t_triggers_usable();
+   t_axis_held[0] = AXIS_POS(4);
+   t_axis_pull[0] = 0x2000;
+   input_driver_poll();
+   r2 = t_read_analog_button(0, RETRO_DEVICE_ID_JOYPAD_R2);
+   CHECK(r2 > 0x1000 && r2 <= 0x2000,
+         "a trigger short of its press gave its remap no pressure");
+   CHECK(t_read_analog_button(0, RETRO_DEVICE_ID_JOYPAD_L2) == 0,
+         "a remapped trigger kept its pressure as itself");
+   CHECK(!(t_read(0) & T_BIT(RETRO_DEVICE_ID_JOYPAD_R2)),
+         "a trigger short of its press pressed its remap");
+
+   /* let go: nothing is left on the remap */
+   t_axis_held[0] = AXIS_NONE;
+   input_driver_poll();
+   CHECK(t_read_analog_button(0, RETRO_DEVICE_ID_JOYPAD_R2) == 0,
+         "a trigger let go left pressure on its remap");
+   t_reset();
+}
+
+/* ... remapped onto a stick axis: the stick is pulled as far, from 0,
+ * as a stick remapped onto a stick is. */
+static void test_remap_trigger_partial_stick(void)
+{
+   int16_t x;
+   input_driver_state_t *st = input_state_get_ptr();
+   t_reset();
+   settings.uints.input_libretro_device[0] = RETRO_DEVICE_ANALOG;
+   settings.uints.input_remap_ids[0][RETRO_DEVICE_ID_JOYPAD_L2] =
+      RARCH_ANALOG_LEFT_X_PLUS;
+   t_triggers_usable();
+   t_axis_held[0] = AXIS_POS(4);
+   t_axis_pull[0] = 0x2000;
+   input_driver_poll();
+   memset(&st->frame_valid, 0, sizeof(st->frame_valid));
+   x = input_driver_state_wrapper(0, RETRO_DEVICE_ANALOG,
+         RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+   CHECK(x > 0x1000 && x <= 0x2000,
+         "a trigger short of its press did not pull its remapped stick");
+   t_reset();
+}
+
+/* A trigger remapped to nothing else is read no more than before:
+ * short of its press, only its remap would want its pressure. */
+static void test_remap_trigger_no_extra_read(void)
+{
+   t_reset();
+   settings.uints.input_remap_ids[0][RETRO_DEVICE_ID_JOYPAD_A] =
+      RETRO_DEVICE_ID_JOYPAD_B;
+   t_triggers_usable();
+   input_driver_poll();
+   CHECK(input_state_get_ptr()->remap_worked & 1,
+         "the remap had nothing to do");
+   t_axis_reads[0] = 0;
+   t_axis_held[0] = AXIS_POS(4);
+   t_axis_pull[0] = 0x2000;
+   input_driver_poll();
+   CHECK(t_axis_reads[0] == 0,
+         "the remap read the pressure of a trigger it does not move");
+
+   /* pressed, too: its pressure would go nowhere */
+   t_buttons[0] = T_BIT(RETRO_DEVICE_ID_JOYPAD_L2);
+   t_axis_reads[0] = 0;
+   input_driver_poll();
+   CHECK(t_axis_reads[0] == 0,
+         "the remap read the pressure of a pressed trigger it does not move");
+   t_reset();
+}
+
+/* User 0's left stick on axis 0 (x) and 1 (y), pushed right by
+ * @pull, with Remap Binds on. */
+static input_driver_t t_stick_drv;
+static void t_left_stick(int16_t pull)
+{
+   unsigned b;
+   input_driver_state_t *st = input_state_get_ptr();
+   /* an input driver to read the sticks through; it keeps no keys */
+   t_stick_drv.ident  = "stick";
+   st->current_driver = &t_stick_drv;
+   st->current_data   = &t_stick_drv;
+   for (b = RARCH_ANALOG_LEFT_X_PLUS; b <= RARCH_ANALOG_RIGHT_Y_MINUS; b++)
+      input_config_binds[0][b].attr =
+         RETRO_KEYBIND_ATTR(RETROK_UNKNOWN, NO_BTN, true);
+   t_auto[RARCH_ANALOG_LEFT_X_PLUS].joyaxis  = AXIS_POS(0);
+   t_auto[RARCH_ANALOG_LEFT_X_MINUS].joyaxis = AXIS_NEG(0);
+   t_auto[RARCH_ANALOG_LEFT_Y_PLUS].joyaxis  = AXIS_POS(1);
+   t_auto[RARCH_ANALOG_LEFT_Y_MINUS].joyaxis = AXIS_NEG(1);
+   settings.bools.input_remap_binds_enable   = true;
+   input_binds_kept_invalidate();
+   t_axis_held[0] = AXIS_POS(0);
+   t_axis_pull[0] = pull;
+}
+
+/* A remap that moves no stick axis does not read the sticks: only a
+ * moved axis is read from them. */
+static void test_remap_sticks_unread(void)
+{
+   t_reset();
+   settings.uints.input_remap_ids[0][RETRO_DEVICE_ID_JOYPAD_A] =
+      RETRO_DEVICE_ID_JOYPAD_B;
+   t_left_stick(0x6000);
+   input_driver_poll();
+   CHECK(input_state_get_ptr()->remap_worked & 1,
+         "the remap had nothing to do");
+   CHECK(t_axis_reads[0] == 0,
+         "the remap read a stick it does not move");
+   input_state_get_ptr()->current_driver = NULL;
+   t_reset();
+}
+
+/* The left stick's x+ remapped onto the right stick's: the right
+ * stick is pushed as the left is. */
+static void test_remap_stick_moved(void)
+{
+   int16_t x;
+   input_driver_state_t *st = input_state_get_ptr();
+   t_reset();
+   settings.uints.input_libretro_device[0] = RETRO_DEVICE_ANALOG;
+   settings.uints.input_remap_ids[0][RARCH_ANALOG_LEFT_X_PLUS] =
+      RARCH_ANALOG_RIGHT_X_PLUS;
+   t_left_stick(0x6000);
+   input_driver_poll();
+   CHECK(t_axis_reads[0] > 0, "the remap did not read a stick it moves");
+   memset(&st->frame_valid, 0, sizeof(st->frame_valid));
+   x = input_driver_state_wrapper(0, RETRO_DEVICE_ANALOG,
+         RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X);
+   CHECK(x > 0x4000, "a stick's remapped axis did not reach the other stick");
+   input_state_get_ptr()->current_driver = NULL;
+   t_reset();
 }
 
 /* First Press: a controller beginning to share tells the core its
@@ -3624,6 +3811,8 @@ static void t_collect(input_bits_t *bits)
    if (st->flags & INP_FLAG_KB_MAPPING_BLOCKED)
       st->flags |= INP_FLAG_BLOCK_HOTKEY;
    memset(bits, 0, sizeof(*bits));
+   /* a frame's one clock reading, as the run loop takes it */
+   runloop_st.iter_time = cpu_features_get_time_usec();
    input_driver_collect_system_input(st, &settings, bits);
 }
 
@@ -3800,6 +3989,19 @@ static void test_hotkey_enable_shared(void)
    t_collect(&bits);
    CHECK(!BIT256_GET(bits, RARCH_FAST_FORWARD_KEY),
          "a hotkey on user 1's pad fires without Hotkey Enable");
+
+   BIT_SET(settings.uints.input_hotkey_direct, RARCH_FAST_FORWARD_KEY);
+   t_bind(RARCH_FAST_FORWARD_HOLD_KEY, T_FF);
+   t_collect(&bits);
+   CHECK(BIT256_GET(bits, RARCH_FAST_FORWARD_KEY)
+         && !BIT256_GET(bits, RARCH_FAST_FORWARD_HOLD_KEY),
+         "direct toggle must leave hold on the same button gated");
+   t_buttons[0] = 0;
+   t_buttons[1] = T_BIT(T_OWN_FF);
+   t_collect(&bits);
+   CHECK(BIT256_GET(bits, RARCH_FAST_FORWARD_KEY),
+         "direct hotkey on a sharing controller still needs Enable");
+   BIT_CLEAR(settings.uints.input_hotkey_direct, RARCH_FAST_FORWARD_KEY);
 
    t_buttons[0] = T_BIT(T_ENABLE);
    t_buttons[1] = T_BIT(T_OWN_FF);
@@ -4702,6 +4904,14 @@ static void test_hotkey_keys_sharer(void)
          t_collect(&bits);
          CHECK(!BIT256_GET(bits, RARCH_FAST_FORWARD_KEY),
                "a key's hotkey fired with no Hotkey Enable held");
+         BIT_SET(settings.uints.input_hotkey_direct, RARCH_FAST_FORWARD_KEY);
+         t_collect(&bits);
+         CHECK(BIT256_GET(bits, RARCH_FAST_FORWARD_KEY),
+               "an exempt key still required Hotkey Enable");
+         BIT_CLEAR(settings.uints.input_hotkey_direct, RARCH_FAST_FORWARD_KEY);
+         t_collect(&bits);
+         CHECK(!BIT256_GET(bits, RARCH_FAST_FORWARD_KEY),
+               "clearing an exemption did not restore Hotkey Enable");
          if (s <= 1)
          {
             t_key_too = RETROK_TAB;
@@ -5008,10 +5218,17 @@ static void test_hotkey_axis_shared(void)
    t_axis_held[1] = AXIS_NONE;
 }
 
-/* a driver that hands the frontend its keys: none down */
+/* A driver that hands the frontend its keys. */
 static void t_keys_down(void *data, unsigned port, const uint16_t *keys,
       const uint8_t *bind, unsigned count, uint32_t *down)
-{ (void)data; (void)port; (void)keys; (void)bind; (void)count; (void)down; }
+{
+   unsigned i;
+   (void)data;
+   (void)bind;
+   for (i = 0; !port && i < count; i++)
+      if (t_key_held(keys[i]))
+         down[i >> 5] |= 1u << (i & 31);
+}
 static int16_t t_kd_state(void *data, const input_device_driver_t *joypad,
       rarch_joypad_info_t *joypad_info, const retro_keybind_set *binds,
       unsigned port, unsigned device, unsigned idx, unsigned id)
@@ -5021,6 +5238,92 @@ static int16_t t_kd_state(void *data, const input_device_driver_t *joypad,
    return 0;
 }
 static input_driver_t t_kd;
+
+/* A held button keeps the merged input down throughout. Each fresh
+ * press still tells the menu whose labels to show. */
+static void test_menu_legend_sources(void)
+{
+   input_driver_state_t *st = input_state_get_ptr();
+   input_bits_t bits;
+   t_reset();
+   t_kd.input_state = t_kd_state;
+   t_kd.keys_down = t_keys_down;
+   st->current_driver = &t_kd;
+   t_pad(0, t_auto, "Xbox");
+   t_pad(1, t_auto, "DualSense");
+   settings.bools.menu_unified_controls = true;
+   settings.bools.input_all_users_control_menu = true;
+   t_menu_st.flags |= MENU_ST_FLAG_ALIVE;
+   input_config_binds[0][RETRO_DEVICE_ID_JOYPAD_B].attr =
+         RETRO_KEYBIND_ATTR(RETROK_g, NO_BTN, true);
+   input_config_binds_changed();
+   input_driver_poll();
+   t_collect(&bits);
+
+   t_buttons[0] = T_B;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(!t_menu_st.legend_keyboard && t_menu_st.legend_pad == 0,
+         "the first pad did not take the guide");
+   t_key = RETROK_g;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_keyboard && BIT256_GET(bits, RETRO_DEVICE_ID_JOYPAD_B),
+         "a pad holding B hid the keyboard's press of B");
+   t_buttons[0] = 0;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_keyboard, "releasing the pad took the guide");
+   t_buttons[0] = T_B;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(!t_menu_st.legend_keyboard && BIT256_GET(bits, RETRO_DEVICE_ID_JOYPAD_B),
+         "a key holding B hid the pad's press of B");
+
+   t_key = 0;
+   t_buttons[1] = T_B;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_pad == 1, "the second pad did not take the guide");
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_pad == 1, "the first pad reclaimed the guide while held");
+   t_buttons[1] = 0;
+   t_disconnect(1);
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_pad == 0, "the guide kept a disconnected pad");
+   t_buttons[0] = 0;
+   t_disconnect(0);
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_pad == MAX_USERS && !t_menu_st.legend_port,
+         "unplugging the last pad did not restore keyboard port zero");
+   t_pad(1, t_auto, "DualSense");
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_pad == 1 && t_menu_st.legend_port == 1,
+         "the only reconnected pad did not reclaim the guide");
+   t_menu_st.legend_pointer = true;
+   t_key = RETROK_g;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_keyboard && !t_menu_st.legend_pointer
+         && !t_menu_st.legend_port && t_menu_st.legend_pad == 1,
+         "the only connected pad displaced user one's keyboard binds after touch");
+   t_key = 0;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(!t_menu_st.legend_port, "key release changed the guide's port");
+   t_buttons[1] = T_B;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(!t_menu_st.legend_keyboard && t_menu_st.legend_port == 1,
+         "a pad press did not restore its own binds");
+   settings.bools.menu_unified_controls = false;
+   st->current_driver = NULL;
+   t_reset();
+}
 
 /* With the keys the frontend's, only the hotkeys something may hold
  * are gone through: one that only user 2's profile binds is among
@@ -6372,8 +6675,6 @@ static void test_headset_above_max_users(void)
          "the headset joining on 6 does not share player 1 from port 4");
 }
 
-extern const char* const input_builtin_autoconfs[];
-
 /* The headset's menu button is button 16 of its built-in profiles, with
  * Menu Toggle on it as a pad's Guide has: it opens the menu from the
  * Combined device sharing player 1, and from either hand's in
@@ -6388,18 +6689,18 @@ static void test_headset_menu_button(void)
    unsigned i, n;
    unsigned found = 0;
 
-   for (i = 0; input_builtin_autoconfs[i]; i++)
+   for (i = 0; input_builtin_autoconfs[i].text; i++)
       for (n = 0; n < sizeof(names) / sizeof(names[0]); n++)
       {
          char dev[64];
          snprintf(dev, sizeof(dev), "input_device = \"%s\"\n", names[n]);
-         if (!strstr(input_builtin_autoconfs[i], dev))
+         if (!strstr(input_builtin_autoconfs[i].text, dev))
             continue;
          found++;
-         CHECK(strstr(input_builtin_autoconfs[i],
+         CHECK(strstr(input_builtin_autoconfs[i].text,
                   "input_menu_toggle_btn = 16\n"
                   "input_menu_toggle_btn_label = \"Menu\"\n")
-               && strstr(input_builtin_autoconfs[i], "input_r3_btn = 15\n"),
+               && strstr(input_builtin_autoconfs[i].text, "input_r3_btn = 15\n"),
                "a headset's built-in profile has no Menu Toggle on button "
                "16 labelled Menu");
       }
@@ -6447,10 +6748,10 @@ static void test_headset_menu_hotkey_enable(void)
    static struct retro_keybind xr[RARCH_BIND_LIST_END];
    unsigned i;
 
-   for (i = 0; input_builtin_autoconfs[i]; i++)
-      if (strstr(input_builtin_autoconfs[i],
+   for (i = 0; input_builtin_autoconfs[i].text; i++)
+      if (strstr(input_builtin_autoconfs[i].text,
                "input_device = \"" INPUT_OPENXR_JOYPAD_COMBINED "\"\n"))
-         CHECK(!strstr(input_builtin_autoconfs[i], "input_enable_hotkey"),
+         CHECK(!strstr(input_builtin_autoconfs[i].text, "input_enable_hotkey"),
                "the headset's built-in profile has a Hotkey Enable");
 
    t_reset();
@@ -6514,6 +6815,11 @@ int main(void)
    test_rumble_join();
    test_first_press_group();
    test_remap_join();
+   test_remap_trigger_partial();
+   test_remap_trigger_partial_stick();
+   test_remap_trigger_no_extra_read();
+   test_remap_sticks_unread();
+   test_remap_stick_moved();
    test_announce_first_press();
    test_announce_join_ends();
    test_announce_join_netplay();
@@ -6575,6 +6881,7 @@ int main(void)
    test_hotkeys_sharer_not_set();
    test_hotkey_game_focus_shared();
    test_hotkey_axis_shared();
+   test_menu_legend_sources();
    test_hotkey_sharer_profile();
    test_bind_value_strings();
    test_hotkey_own_lookup();

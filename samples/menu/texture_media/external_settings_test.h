@@ -7,7 +7,7 @@ static bool media_external_settings_check(struct menu_state *menu_st,
 {
    gfx_thumbnail_t *thumbnail = test_thumbnail(viewer);
    menu_media_controls_t *media = &viewer->media;
-   file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
    size_t depth = stack->size;
    size_t selected = menu_st->selection_ptr;
    void *session = thumbnail->anim_sess;
@@ -74,7 +74,7 @@ static bool media_external_settings_check(struct menu_state *menu_st,
    /* A refresh must not replace the settings page's borrowed player. */
    if (menu_st->driver_ctx->refresh_thumbnail_image)
       menu_st->driver_ctx->refresh_thumbnail_image(menu_st->userdata,
-            menu_st->selection_ptr);
+            menu_st->selection_ptr, MENU_THUMBNAIL_REFRESH_CONTENT);
    for (tick = 0; tick < 6; tick++)
    {
       menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),

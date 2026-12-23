@@ -36,6 +36,25 @@
 #include "menu_bloom.h"
 #include "../../verbosity.h"
 
+/* A draw can bind 16 pixel samplers, a displacement sampler and four
+ * vertex samplers. Remember each native stage once, in binding order. */
+struct d3d9_bound_slots
+{
+   unsigned slots[21];
+   unsigned count;
+};
+
+static INLINE void d3d9_note_bound_slot(struct d3d9_bound_slots *bound,
+      unsigned slot)
+{
+   unsigned i;
+   for (i = 0; i < bound->count; i++)
+      if (bound->slots[i] == slot)
+         return;
+   if (bound->count < sizeof(bound->slots) / sizeof(bound->slots[0]))
+      bound->slots[bound->count++] = slot;
+}
+
 /* Views on the PC: Xbox 360 cores have none */
 #ifndef _XBOX
 #define D3D9_VIEWS
@@ -101,22 +120,33 @@ typedef struct d3d9_views
     * register */
    void                  *ps[D3D9_VIEWS_PS_COUNT];
    int                   ps_reg[D3D9_VIEWS_PS_COUNT];
+   /* The layout the views were last drawn with */
+   video_views_layout_t  layout;
    unsigned              frame_dims;
    /* For get_flags on the main thread: whether views may be drawn, and
-    * whether the last frame with a map drew it whole */
+    * whether a map is drawn whole: the last frame's, or with none what
+    * one would get */
    retro_atomic_int_t    allowed;
    retro_atomic_int_t    fallback;
+   /* The opacity views are drawn at, views_alpha's */
+   unsigned              alpha;
    bool                  tried;
    bool                  failed;
    /* The canvas, and the UI layer with its alpha kept apart */
    bool                  blend;
    bool                  layer;
+   /* The device blends by a factor, which opacity takes */
+   bool                  factor;
    bool                  active;
    bool                  direct_seen;
    bool                  preset_seen;
-   /* The frame drawn is a hardware core's texture: the preset chains'
-    * frames are render targets each view is copied into */
+   /* The frame drawn is a hardware core's texture */
    bool                  hw_frame;
+   /* The preset chains' frames are render targets each view is copied
+    * into on the GPU: from a hardware frame, or beside a view drawn
+    * straight from a software frame, from the texture it was written
+    * into once */
+   bool                  gpu_copy;
    bool                  hw_seen;
 } d3d9_views_t;
 #endif

@@ -1,6 +1,6 @@
 /* convert_float_to_s16 against the scalar rule it documents: x * 32768,
  * NaN -> 0, round half away from zero, saturate to the s16 range. Every
- * tier this CPU has (SSE2, AVX2, AVX-512) runs pinned in turn, on the
+ * tier this CPU has (SSE2, AVX, AVX2, AVX-512) runs pinned in turn, on the
  * edges above all - exact .5 points after scaling, full scale and past
  * it, infinities, NaNs of either sign, denormals - and at every length
  * up to 100, so each vector body, the AVX-512 masked tail and the scalar
@@ -19,7 +19,7 @@
 
 #include <audio/conversion/float_to_s16.h>
 
-#ifdef FLOAT_TO_S16_TEST_HOOKS
+#if defined(FLOAT_TO_S16_TEST_HOOKS) && defined(__SSE2__)
 extern int float_to_s16_tier_cap;
 #endif
 
@@ -47,11 +47,35 @@ static float from_bits(uint32_t b)
    return f;
 }
 
+/* When the last vector overlaps the preceding one, the first store
+ * must not destroy floats the final conversion still needs. Allocate
+ * exactly n floats so sanitizers also catch loads past the span. */
+static void check_in_place(const float *in, size_t n, int tier)
+{
+   size_t i;
+   float *buf = (float*)malloc(n * sizeof(*buf));
+   int16_t *out = (int16_t*)buf;
+   if (!buf)
+      abort();
+   memcpy(buf, in, n * sizeof(*buf));
+   convert_float_to_s16(out, buf, n);
+   for (i = 0; i < n; i++)
+      if (out[i] != reference(in[i]))
+      {
+         printf("in-place conversion failed at tier %d, length %u, sample %u\n",
+               tier, (unsigned)n, (unsigned)i);
+         failures++;
+         break;
+      }
+   free(buf);
+}
+
 static void check(const float *in, size_t n, size_t out_off,
       const char *what, int tier)
 {
    int16_t *base = (int16_t*)malloc((out_off + n + 1) * sizeof(*base));
    int16_t *out  = base + out_off;
+   int16_t *game = (int16_t*)malloc((n + 1) * sizeof(*game));
    size_t   i;
    unsigned bad = 0;
    out[n]       = 0x5A5A;
@@ -66,6 +90,33 @@ static void check(const float *in, size_t n, size_t out_off,
                tier, what, (unsigned)n, (unsigned)i, in[i],
                (unsigned)bits, out[i], want);
    }
+   /* Exercise both saturation steps with positive and negative bases. */
+   for (i = 0; i < n; i++)
+      out[i] = (i & 1) ? 25000 : -25000;
+   convert_float_to_s16_add(out, in, n);
+   for (i = 0; i < n; i++)
+   {
+      int32_t sum = ((i & 1) ? 25000 : -25000) + reference(in[i]);
+      int16_t want = sum > INT16_MAX ? INT16_MAX :
+            (sum < INT16_MIN ? INT16_MIN : (int16_t)sum);
+      if (out[i] != want && bad++ < 4)
+         printf("FAIL tier %d %s add [%u]: got %d want %d\n",
+               tier, what, (unsigned)i, out[i], want);
+   }
+   /* A borrowed game buffer must survive the mix, including the tail. */
+   for (i = 0; i < n; i++)
+      game[i + 1] = (int16_t)(i * 7919u);
+   convert_float_to_s16_add_from(out, game + 1, in, n);
+   for (i = 0; i < n; i++)
+   {
+      int16_t original = (int16_t)(i * 7919u);
+      int32_t sum = (int32_t)original + reference(in[i]);
+      int16_t want = sum > INT16_MAX ? INT16_MAX :
+            (sum < INT16_MIN ? INT16_MIN : (int16_t)sum);
+      if ((out[i] != want || game[i + 1] != original) && bad++ < 4)
+         printf("FAIL tier %d %s borrowed add [%u]\n", tier, what, (unsigned)i);
+   }
+   free(game);
    if (out[n] != 0x5A5A)
    {
       printf("FAIL tier %d %s n=%u: wrote past the end\n", tier, what,
@@ -110,9 +161,9 @@ int main(void)
          : (float)((int32_t)seed) / 2147483648.0f * 1.25f;    /* audio */
    }
 
-   for (tier = 0; tier <= 2; tier++)
+   for (tier = 0; tier <= 3; tier++)
    {
-#ifdef FLOAT_TO_S16_TEST_HOOKS
+#if defined(FLOAT_TO_S16_TEST_HOOKS) && defined(__SSE2__)
       float_to_s16_tier_cap = tier;
 #else
       if (tier)
@@ -122,6 +173,10 @@ int main(void)
       for (n = 0; n <= 100; n++)
       {
          check(in, n, 0, "length", tier);
+         /* A borrowed span can end at the last accessible float. */
+         check(in + (4096 - n), n, 1, "end of allocation", tier);
+         if (n >= 2)
+            check_in_place(in + 128, n, tier);
          check(in + 1 + (n % 7), n, 0, "offset", tier);
       }
       /* Every output and input placement within 16 bytes, at every

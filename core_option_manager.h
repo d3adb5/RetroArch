@@ -21,8 +21,6 @@
 
 #include <boolean.h>
 #include <retro_common_api.h>
-#include <lists/string_list.h>
-#include <lists/nested_list.h>
 #include <file/config_file.h>
 #include <libretro.h>
 
@@ -37,28 +35,35 @@ struct core_option
    char *info;
    char *info_categorized;
    char *key;
-   char *category_key;
-   struct string_list *vals;
-   struct string_list *val_labels;
-   /* val_hashes[i]: hash of vals->elems[i].data; points
-    * into the manager's val_hashes pool */
+   struct retro_core_option_value *vals;
+   size_t num_values;
+   /* val_hashes[i]: hash of vals[i].value; points
+    * into the storage following the option array */
    uint32_t *val_hashes;
-   /* opt_idx: option index, used for internal
-    * bookkeeping */
-   size_t opt_idx;
    /* default_index, index: correspond to
     * option *value* indices */
    size_t default_index;
    size_t index;
+   struct core_category *category;
    uint32_t key_hash;
+   uint32_t next_member; /* One-based option index, zero ends the category. */
    bool visible;
 };
+
+/* The caller has checked index against num_values. */
+static INLINE const char *core_option_value_label(const struct core_option *option,
+      size_t index)
+{
+   return option->vals[index].label;
+}
 
 struct core_category
 {
    char *key;
    char *desc;
    char *info;
+   uint32_t first_member;
+   uint32_t last_member;
    uint32_t key_hash;
 };
 
@@ -73,13 +78,11 @@ struct core_option_manager
 
    struct core_category *cats;
    struct core_option *opts;
-   nested_list_t *option_map;
-   /* Value hashes of every option, one allocation */
-   uint32_t *val_hashes;
    /* Past CORE_OPTION_SCAN_MAX options, each option's index plus one at
     * its key hash, probed on; 0 is empty. key_mask + 1 slots, at least
-    * twice the options */
-   uint32_t *key_slots;
+    * twice the options. Slots hold uint16_t up to UINT16_MAX options,
+    * uint32_t beyond that. */
+   void *key_slots;
    size_t key_mask;
 
    size_t cats_size;
@@ -254,6 +257,9 @@ const char *core_option_manager_get_category_desc(core_option_manager_t *opt,
  **/
 const char *core_option_manager_get_category_info(core_option_manager_t *opt,
       const char *key);
+
+const struct core_category *core_option_manager_find_category(
+      const core_option_manager_t *opt, const char *key);
 
 /**
  * core_option_manager_get_category_visible:

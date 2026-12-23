@@ -75,6 +75,7 @@
 #include "content.h"
 #include "dynamic.h"
 #include "file_path_special.h"
+#include "msg_hash_lbl_str.h"
 #include "paths.h"
 #include "record/record_driver.h"
 #include "retroarch.h"
@@ -138,6 +139,7 @@ void command_reply_error(command_t *cmd, const char *name,
    cmd->replier(cmd, msg, _len);
 }
 
+#ifdef HAVE_COMMAND
 /* Room for a reply of up to @len bytes: the interface's own where it
  * lends it, so the reply is written where it is sent from (@lent set,
  * nothing to free), else from the heap. */
@@ -148,10 +150,16 @@ static char *command_reply_alloc(command_t *cmd, size_t len, bool *lent)
    return s ? s : (char*)malloc(len);
 }
 
-#ifdef HAVE_COMMAND
 /* a queued STEPS was dropped since the reply now sent began */
 static bool command_queue_ended;
 #endif
+
+static void command_post_state_saved(void)
+{
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_SCREENSHOTS)
+   gfx_widget_state_slot_show(dispwidget_get_ptr(), NULL, NULL);
+#endif
+}
 
 static void command_post_state_loaded(void)
 {
@@ -180,11 +188,20 @@ static void command_post_state_loaded(void)
         video_st->frame_time_count = 0;
    }
 #if defined(HAVE_GFX_WIDGETS) && defined(HAVE_SCREENSHOTS)
-   {
-      gfx_widget_state_slot_show(dispwidget_get_ptr(), NULL, NULL);
-   }
+   gfx_widget_state_slot_show(dispwidget_get_ptr(), NULL, NULL);
 #endif
 }
+
+#if defined(HAVE_COMMAND) || defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+/* The length of @path without the blanks that end its line */
+static size_t command_path_unblanked(const char *path)
+{
+   size_t len = strlen(path);
+   while (len && (path[len - 1] == ' ' || path[len - 1] == '\t'))
+      len--;
+   return len;
+}
+#endif
 
 #if defined(HAVE_COMMAND)
 
@@ -1174,10 +1191,10 @@ static bool command_ai_service_start(struct command_reply *r)
 }
 #endif
 
-/* Answers @cmd once the content load in progress, or with @next the
- * one the command leads to, is through. */
+/* Answers @cmd once its load or unload is through. With @next, the
+ * menu has yet to start the unload. */
 static bool command_content_reply(command_t *cmd, const char *name,
-      bool next, bool want_core, bool pause)
+      bool next, bool unload, bool pause)
 {
    struct command_reply *r;
    /* a line client is answered too where it asked for a pause, which
@@ -1186,9 +1203,10 @@ static bool command_content_reply(command_t *cmd, const char *name,
          || (!next && !task_content_load_pending())
          || !(r = command_reply_new(name)))
       return true;
-   r->want_core = want_core;
+   r->want_core = !unload;
    r->pause     = pause;
-   task_notify_set(&content_state_get_ptr()->load_notify,
+   task_notify_set(unload ? &content_state_get_ptr()->unload_notify
+                        : &content_state_get_ptr()->load_notify,
          command_reply_done, r);
    command_deferred_take(&r->deferred, cmd);
    return true;
@@ -1364,7 +1382,7 @@ static struct
 static size_t command_menu_where(char *s, size_t len)
 {
    menu_list_t *list  = menu_state_get_ptr()->entries.list;
-   file_list_t *stack = list ? MENU_LIST_GET(list, 0) : NULL;
+   menu_rows_t *stack = list ? MENU_LIST_GET(list, 0) : NULL;
    s[0] = '\0';
    if (!stack || !stack->size)
       return 0;
@@ -1382,7 +1400,7 @@ static void command_menu_clean(char *s)
 
 /* The title of the list @i deep in @stack. A playlist's tab is titled
  * "Horizontal Menu" there; its playlist's name says which it is. */
-static void command_menu_level_title(const file_list_t *stack, size_t i,
+static void command_menu_level_title(const menu_rows_t *stack, size_t i,
       char *s, size_t len)
 {
    struct menu_state       *menu_st = menu_state_get_ptr();
@@ -1396,8 +1414,8 @@ static void command_menu_level_title(const file_list_t *stack, size_t i,
    {
       size_t sel  = drv->list_get_selection(menu_st->userdata);
       size_t tabs = drv->list_get_size(menu_st->userdata, MENU_LIST_TABS);
-      struct item_file *item = sel > tabs
-         ? (struct item_file*)drv->list_get_entry(menu_st->userdata,
+      struct menu_row *item = sel > tabs
+         ? (struct menu_row*)drv->list_get_entry(menu_st->userdata,
                MENU_LIST_HORIZONTAL, (unsigned)(sel - (tabs + 1)))
          : NULL;
       if (item && item->path && *item->path)
@@ -1423,7 +1441,7 @@ static char *command_menu_answer(bool has_from, unsigned from,
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t       *list    = menu_st->entries.list;
-   file_list_t       *buf     = list
+   menu_rows_t       *buf     = list
       ? MENU_LIST_GET_SELECTION(list, (unsigned)0) : NULL;
    size_t             count   = buf ? buf->size : 0;
    size_t             sel     = menu_st->selection_ptr;
@@ -1447,7 +1465,7 @@ static char *command_menu_answer(bool has_from, unsigned from,
       return NULL;
    }
    {
-      file_list_t *stack = MENU_LIST_GET(list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(list, 0);
       char         title[256];
       title[0] = '\0';
       if (stack && stack->size)
@@ -1647,7 +1665,7 @@ bool command_menu(command_t *cmd, const char *arg)
    };
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t       *list    = menu_st->entries.list;
-   file_list_t       *buf     = list
+   menu_rows_t       *buf     = list
       ? MENU_LIST_GET_SELECTION(list, (unsigned)0) : NULL;
    bool               alive   = (menu_st->flags & MENU_ST_FLAG_ALIVE) && buf;
    const char        *p       = arg ? arg : "";
@@ -5411,18 +5429,18 @@ static size_t command_core_option_line(const struct core_option *opt,
    size_t i;
    size_t _len;
    int    n = snprintf(s, len, "%s\t%s\t%s", opt->key,
-         opt->vals && opt->index < opt->vals->size
-         ? opt->vals->elems[opt->index].data : "",
+         opt->vals && opt->index < opt->num_values
+         ? opt->vals[opt->index].value : "",
          opt->desc ? opt->desc : "");
 
    if (n < 0 || (size_t)n >= len)
       return 0;
    _len = (size_t)n;
    if (values && opt->vals)
-      for (i = 0; i < opt->vals->size; i++)
+      for (i = 0; i < opt->num_values; i++)
       {
          n = snprintf(s + _len, len - _len, "%s%s", i ? "|" : "\t",
-               opt->vals->elems[i].data);
+               opt->vals[i].value);
          if (n < 0 || (size_t)n >= len - _len)
             return 0;
          _len += (size_t)n;
@@ -6087,6 +6105,9 @@ bool command_load_core(command_t *cmd, const char* arg)
 #else
    strlcpy(path, arg, sizeof(path));
 #endif
+   /* unless a file is named with them */
+   if (!path_is_valid(path))
+      path[command_path_unblanked(path)] = '\0';
 #ifdef HAVE_CORE_LOAD_CHECK
    if (task_content_warning_waits(path))
    {
@@ -6130,7 +6151,7 @@ bool command_start_core(command_t *cmd, const char* arg)
 
    if (!task_push_start_current_core(&content_info))
       return false;
-   return command_content_reply(cmd, "START_CORE", false, true, false);
+   return command_content_reply(cmd, "START_CORE", false, false, false);
 }
 
 /* LOAD_CONTENT <core path>|<content path>
@@ -6185,17 +6206,34 @@ bool command_load_content(command_t *cmd, const char* arg)
    /* "|on" or "|off" after the content path: whether to pause once it
     * has loaded. Anything else after a "|" is the path's own. */
    content_path    = sep + 1;
-   if (     (last = strrchr(content_path, '|'))
-         && (string_is_equal(last + 1, "on")
-            || string_is_equal(last + 1, "off")))
+   if ((last = strrchr(content_path, '|')))
    {
-      _len  = (size_t)(last - content_path);
-      pause = string_is_equal(last + 1, "on");
-      if (!(trimmed = (char*)malloc(_len + 1)))
-         return false;
-      memcpy(trimmed, content_path, _len);
+      size_t word  = command_path_unblanked(last + 1);
+      bool on      = word == 2 && !memcmp(last + 1, "on", 2);
+      if (on || (word == 3 && !memcmp(last + 1, "off", 3)))
+      {
+         _len  = (size_t)(last - content_path);
+         pause = on;
+         if (!(trimmed = (char*)malloc(_len + 1)))
+            return false;
+         memcpy(trimmed, content_path, _len);
+         trimmed[_len] = '\0';
+         content_path  = trimmed;
+      }
+   }
+   /* Blanks ending the line are not the content's name, unless a file
+    * is named so. */
+   _len = command_path_unblanked(content_path);
+   if (content_path[_len] && !playlist_content_path_is_valid(content_path))
+   {
+      if (!trimmed)
+      {
+         if (!(trimmed = (char*)malloc(_len + 1)))
+            return false;
+         memcpy(trimmed, content_path, _len);
+         content_path = trimmed;
+      }
       trimmed[_len] = '\0';
-      content_path  = trimmed;
    }
 #if TARGET_OS_IPHONE
    fill_pathname_expand_special(expanded, content_path, sizeof(expanded));
@@ -6274,7 +6312,7 @@ bool command_load_content(command_t *cmd, const char* arg)
             content_path, core_path);
       goto end;
    }
-   ret = command_content_reply(cmd, "LOAD_CONTENT", false, true, pause);
+   ret = command_content_reply(cmd, "LOAD_CONTENT", false, false, pause);
 end:
    free(trimmed);
    return ret;
@@ -6311,11 +6349,11 @@ bool command_close_content(command_t *cmd, const char* arg)
    /* the menu unloads the core on a later frame */
    if (!command_event(CMD_EVENT_CLOSE_CONTENT, NULL))
       return false;
-   return command_content_reply(cmd, "CLOSE_CONTENT", true, false, false);
+   return command_content_reply(cmd, "CLOSE_CONTENT", true, true, false);
 #else
    if (!command_event(CMD_EVENT_UNLOAD_CORE, NULL))
       return false;
-   return command_content_reply(cmd, "CLOSE_CONTENT", false, false, false);
+   return command_content_reply(cmd, "CLOSE_CONTENT", false, true, false);
 #endif
 }
 
@@ -6331,7 +6369,7 @@ bool command_unload_core(command_t *cmd, const char* arg)
    if (!command_event(CMD_EVENT_UNLOAD_CORE, NULL))
       return false;
 
-   command_content_reply(cmd, "UNLOAD_CORE", false, false, false);
+   command_content_reply(cmd, "UNLOAD_CORE", false, true, false);
    path_clear(RARCH_PATH_CORE_LAST);
 
 #ifdef HAVE_MENU
@@ -6823,36 +6861,44 @@ bool command_write_memory(command_t *cmd, const char *arg)
 }
 #endif
 
+static void command_event_queue_volume(float volume)
+{
+   char msg[128];
+   int len = snprintf(msg, sizeof(msg), "%s: %.1f dB",
+         msg_hash_to_str(MSG_AUDIO_VOLUME), volume);
+
+   if (len < 0)
+      return;
+   if ((size_t)len >= sizeof(msg))
+      len = sizeof(msg) - 1;
+
+   runloop_msg_queue_push(msg, len, 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   RARCH_LOG("[Audio] %s.\n", msg);
+}
+
 void command_event_set_volume(
       settings_t *settings,
       float gain,
       bool widgets_active,
       bool audio_driver_mute_enable)
 {
-   size_t _len;
-   char msg[128];
    float new_volume = settings->floats.audio_volume + gain;
    new_volume       = MAX(new_volume, -80.0f);
    new_volume       = MIN(new_volume, 12.0f);
    configuration_set_float(settings, settings->floats.audio_volume, new_volume);
-   _len             = strlcpy(msg, msg_hash_to_str(MSG_AUDIO_VOLUME),
-         sizeof(msg));
-   _len            += strlcpy_lit(msg + _len, ": ", sizeof(msg) - _len);
-   _len            += snprintf(msg + _len, sizeof(msg) - _len, "%.1f",
-         new_volume);
-   _len            += strlcpy_lit(msg + _len, " dB", sizeof(msg) - _len);
 
-#if defined(HAVE_GFX_WIDGETS)
+#ifdef HAVE_GFX_WIDGETS
    if (widgets_active)
+   {
       gfx_widget_volume_update_and_show(new_volume,
             audio_driver_mute_enable);
+      RARCH_LOG("[Audio] %s: %.1f dB.\n",
+            msg_hash_to_str(MSG_AUDIO_VOLUME), new_volume);
+   }
    else
 #endif
-      runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-
-   RARCH_LOG("[Audio] %s.\n", msg);
-
+      command_event_queue_volume(new_volume);
    audio_set_float(AUDIO_ACTION_VOLUME_GAIN, new_volume);
 }
 
@@ -6867,23 +6913,11 @@ void command_event_set_mixer_volume(
       settings_t *settings,
       float gain)
 {
-   size_t _len;
-   char msg[128];
    float new_volume = settings->floats.audio_mixer_volume + gain;
    new_volume       = MAX(new_volume, -80.0f);
    new_volume       = MIN(new_volume, 12.0f);
    configuration_set_float(settings, settings->floats.audio_mixer_volume, new_volume);
-   _len             = strlcpy(msg, msg_hash_to_str(MSG_AUDIO_VOLUME),
-         sizeof(msg));
-   _len            += strlcpy_lit(msg + _len, ": ", sizeof(msg) - _len);
-   _len            += snprintf(msg + _len, sizeof(msg) - _len, "%.1f",
-         new_volume);
-   _len            += strlcpy_lit(msg + _len, " dB", sizeof(msg) - _len);
-   runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-
-   RARCH_LOG("[Audio] %s.\n", msg);
-
+   command_event_queue_volume(new_volume);
    audio_set_float(AUDIO_ACTION_VOLUME_GAIN, new_volume);
 }
 
@@ -7022,6 +7056,82 @@ static size_t command_event_undo_load_state(char *s, size_t len)
          msg_hash_to_str(MSG_UNDID_LOAD_STATE), len);
 }
 
+void command_event_refresh_savestate_thumbnail(void)
+{
+#ifdef HAVE_MENU
+   struct menu_state *menu_st = menu_state_get_ptr();
+   settings_t *settings       = config_get_ptr();
+   if (menu_st)
+   {
+      menu_st->flags |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                      |  MENU_ST_FLAG_PREVENT_POPULATE;
+
+      /* The selected row's path is unchanged while the file under it
+       * is not, so the reload is forced */
+      if (menu_st->driver_ctx && settings->bools.savestate_thumbnail_enable)
+      {
+         if (menu_st->driver_ctx->update_savestate_thumbnail_path)
+            menu_st->driver_ctx->update_savestate_thumbnail_path(
+                  menu_st->userdata,
+                    (unsigned)menu_st->selection_ptr
+                  | MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD);
+         if (menu_st->driver_ctx->update_savestate_thumbnail_image)
+            menu_st->driver_ctx->update_savestate_thumbnail_image(
+                  menu_st->userdata);
+      }
+   }
+#endif
+}
+
+static size_t command_event_delete_state(char *s, size_t len, bool *ret)
+{
+   char path[PATH_MAX_LENGTH];
+   size_t _len;
+   settings_t *settings = config_get_ptr();
+   int state_slot       = settings ? settings->ints.state_slot : 0;
+
+#ifdef HAVE_MENU
+   /* In a slot dropdown the selected row names the slot */
+   {
+      bool slot_dropdown;
+      int row_slot = menu_savestate_row_slot(
+            menu_state_get_ptr()->selection_ptr, state_slot, &slot_dropdown);
+      if (slot_dropdown)
+         state_slot = row_slot;
+   }
+#endif
+
+   /* The delete says whether the file was there; the thumbnail's
+    * path is the state's with the extension written on its end */
+   if (     (_len = runloop_savestate_name_slot_path(path, sizeof(path),
+               runloop_state_get_ptr()->name.savestate, state_slot))
+         && !filestream_delete(path))
+   {
+      *ret = true;
+      strlcpy(path + _len, FILE_PATH_PNG_EXTENSION, sizeof(path) - _len);
+      filestream_delete(path);
+   }
+
+   if (*ret)
+   {
+      runloop_savestate_files_changed();
+
+      /* Menu must be refreshed because delete does not resume */
+      command_event_refresh_savestate_thumbnail();
+
+      if (state_slot < 0)
+         return strlcpy(s,
+               msg_hash_to_str(MSG_DELETED_STATE_AUTO), len);
+      else
+         return snprintf(s, len,
+               msg_hash_to_str(MSG_DELETED_STATE),
+               state_slot);
+   }
+   else
+      return strlcpy(s,
+            msg_hash_to_str(MSG_FAILED_TO_DELETE_STATE), len);
+}
+
 bool command_event_resize_windowed_scale(settings_t *settings,
       unsigned window_scale)
 {
@@ -7068,13 +7178,13 @@ size_t command_event_save_auto_state(void)
    _len += strlcpy_lit(savestate_name_auto + _len, ".auto",
            sizeof(savestate_name_auto) - _len);
    if (content_auto_save_state((const char*)savestate_name_auto))
-	   RARCH_LOG("[State] %s \"%s\" %s.\n",
-			   msg_hash_to_str(MSG_AUTO_SAVE_STATE_TO),
-			   savestate_name_auto, "succeeded");
+      RARCH_LOG("[State] %s \"%s\" %s.\n",
+            msg_hash_to_str(MSG_AUTO_SAVE_STATE_TO),
+            savestate_name_auto, "succeeded");
    else
-	   RARCH_LOG("[State] %s \"%s\" %s.\n",
-			   msg_hash_to_str(MSG_AUTO_SAVE_STATE_TO),
-			   savestate_name_auto, "failed");
+      RARCH_LOG("[State] %s \"%s\" %s.\n",
+            msg_hash_to_str(MSG_AUTO_SAVE_STATE_TO),
+            savestate_name_auto, "failed");
    return _len;
 }
 
@@ -7242,6 +7352,109 @@ static bool command_slot_index(const char *suffix, bool zero_suffix,
 }
 
 #define COMMAND_STATE_SLOT_WORDS 32
+
+/* Writes each present slot's modification time into @mtimes[slot + 1]
+ * for slots -1 (Auto) to @count - 1, and 0 for a slot with no file.
+ * One walk of the state folder in place of a stat per slot: the
+ * folder's own entries carry the times (free on Windows, one fstatat
+ * for a matching entry on POSIX) and an absent slot costs nothing.
+ * The same walk sets bit slot + 1 of @png_bits, when given, for each
+ * slot whose thumbnail (the state's name + ".png") is there.
+ * Returns the number of slots found. */
+size_t command_event_savestate_slot_mtimes(const char *name_savestate,
+      int64_t *mtimes, uint8_t *png_bits, int count)
+{
+   char state_dir[DIR_MAX_LENGTH];
+   const char *state_base;
+   size_t name_len;
+   size_t base_len;
+   size_t found = 0;
+   struct RDIR *dir;
+
+   memset(mtimes, 0, (size_t)(count + 1) * sizeof(*mtimes));
+   if (png_bits)
+      memset(png_bits, 0, ((size_t)count + 1 + 7) / 8);
+   if (!name_savestate || !*name_savestate || count < 0)
+      return 0;
+
+   name_len   = strlen(name_savestate);
+   state_base = name_savestate + name_len;
+   while (     state_base > name_savestate
+         && state_base[-1] != '/' && state_base[-1] != '\\')
+      state_base--;
+   base_len   = name_savestate + name_len - state_base;
+   fill_pathname_basedir(state_dir, name_savestate, sizeof(state_dir));
+   if (!(dir = retro_opendir_include_hidden(state_dir, true)))
+      return 0;
+   if (retro_dirent_error(dir))
+   {
+      retro_closedir(dir);
+      return 0;
+   }
+
+   while (retro_readdir(dir))
+   {
+      int slot;
+      unsigned idx;
+      size_t suffix_len;
+      char png_suffix[16];
+      bool png          = false;
+      int64_t mtime     = 0;
+      const char *name  = retro_dirent_get_name(dir);
+      const char *suffix;
+      if (!name || strncmp(name, state_base, base_len))
+         continue;
+      suffix            = name + base_len;
+      suffix_len        = strlen(suffix);
+      /* "<state><suffix>.png" is the thumbnail of the state with that
+       * suffix: its slot is read from what precedes ".png" */
+      if (     suffix_len >= STRLEN_CONST(".png")
+            && string_is_equal(suffix + suffix_len - STRLEN_CONST(".png"),
+               ".png"))
+      {
+         suffix_len    -= STRLEN_CONST(".png");
+         if (!png_bits || suffix_len >= sizeof(png_suffix))
+            continue;
+         memcpy(png_suffix, suffix, suffix_len);
+         png_suffix[suffix_len] = '\0';
+         suffix         = png_suffix;
+         png            = true;
+      }
+      if (string_is_equal(suffix, ".auto"))
+         slot = -1;
+      else if (     command_slot_index(suffix, false, &idx)
+               && idx < (unsigned)count)
+         slot = (int)idx;
+      else
+         continue;
+      if (retro_dirent_is_dir(dir, NULL))
+         continue;
+      if (png)
+      {
+         png_bits[(slot + 1) >> 3] |= (uint8_t)(1u << ((slot + 1) & 7));
+         continue;
+      }
+      /* A backend with no time in its entries is asked by path */
+      if (     !(retro_dirent_stat(dir, NULL, &mtime)
+               & RETRO_VFS_STAT_IS_VALID)
+            || mtime <= 0)
+      {
+         char path[PATH_MAX_LENGTH];
+         size_t _len = strlcpy(path, state_dir, sizeof(path));
+         if (_len && _len < sizeof(path) - 1
+               && path[_len - 1] != '/' && path[_len - 1] != '\\')
+            path[_len++] = PATH_DEFAULT_SLASH_C();
+         if (_len < sizeof(path))
+            strlcpy(path + _len, name, sizeof(path) - _len);
+         if (!path_get_mtime(path, &mtime))
+            continue;
+      }
+      mtimes[slot + 1] = mtime;
+      found++;
+   }
+   retro_closedir(dir);
+   return found;
+}
 
 /* Restores an existing slot and optionally finds one excess state to
  * prune.  @name_savestate's first @name_len characters are the state
@@ -7500,8 +7713,11 @@ static void command_save_state_cb(retro_task_t *task,
    struct command_save_state *save = (struct command_save_state*)user_data;
    (void)task;
    if (!error && task_data)
+   {
       command_event_set_savestate_garbage_collect((const char*)task_data,
             save->slot, save->max_keep, save->show_hidden_files);
+      runloop_savestate_files_changed();
+   }
    free(save);
 }
 
@@ -7592,7 +7808,7 @@ void command_event_replay_prune(const char *path, unsigned max_keep,
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
 bool command_set_shader(command_t *cmd, const char *arg)
 {
-   enum  rarch_shader_type type = video_shader_parse_type(arg);
+   enum  rarch_shader_type type = RARCH_SHADER_NONE;
    settings_t  *settings        = config_get_ptr();
    bool apply_new_shader        = arg && *arg;
    char abs_arg[PATH_MAX_LENGTH];
@@ -7602,16 +7818,10 @@ bool command_set_shader(command_t *cmd, const char *arg)
 
    if (apply_new_shader)
    {
+      size_t len;
       gfx_ctx_flags_t flags;
       flags.flags     = 0;
       video_context_driver_get_flags(&flags);
-
-      if (!BIT32_GET(flags.flags, video_shader_type_to_flag(type)))
-      {
-         command_reply_error(cmd, "SET_SHADER",
-               "the video driver cannot run this kind of shader");
-         return false;
-      }
 
       /* rebase on shader directory */
       if (!path_is_absolute(arg))
@@ -7619,6 +7829,24 @@ bool command_set_shader(command_t *cmd, const char *arg)
          const char *ref_path = settings->paths.directory_video_shader;
          fill_pathname_join_special(abs_arg, ref_path, arg, sizeof(abs_arg));
          arg = abs_arg;
+      }
+      /* Blanks ending the line are not the preset's name, unless a
+       * file is named so. */
+      len = command_path_unblanked(arg);
+      if (arg[len] && len < sizeof(abs_arg) && !path_is_valid(arg))
+      {
+         if (arg != abs_arg)
+            memcpy(abs_arg, arg, len);
+         abs_arg[len] = '\0';
+         arg          = abs_arg;
+      }
+      type = video_shader_parse_type(arg);
+
+      if (!BIT32_GET(flags.flags, video_shader_type_to_flag(type)))
+      {
+         command_reply_error(cmd, "SET_SHADER",
+               "the video driver cannot run this kind of shader");
+         return false;
       }
       /* drivers fall back to the stock shader for a preset they
        * cannot read, and call that success */
@@ -7922,7 +8150,9 @@ bool command_event_main_state(unsigned cmd)
             sizeof(state_path));
 
       info_size          = core_serialize_size();
-      savestates_enabled = (info_size > 0);
+
+      /* Deleting from playlist does not require a running core */
+      savestates_enabled = (info_size > 0 || cmd == CMD_EVENT_DELETE_STATE);
    }
 
   /* TODO: Load state should act in one of three ways:
@@ -8000,6 +8230,9 @@ bool command_event_main_state(unsigned cmd)
                /* false for a save turned away, so the caller can take
                 * back the slot it advanced for it */
                ret      = queued;
+
+               if (ret)
+                  command_post_state_saved();
             }
             break;
          case CMD_EVENT_LOAD_STATE:
@@ -8052,6 +8285,9 @@ bool command_event_main_state(unsigned cmd)
             _len = command_event_undo_save_state(msg, sizeof(msg));
             ret  = true;
             break;
+         case CMD_EVENT_DELETE_STATE:
+            _len = command_event_delete_state(msg, sizeof(msg), &ret);
+            break;
       }
    }
    else
@@ -8061,7 +8297,8 @@ bool command_event_main_state(unsigned cmd)
    if (_len > 0)
    {
       runloop_msg_queue_push(msg, _len, 2, 180, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+            MESSAGE_QUEUE_ICON_DEFAULT,
+            (ret) ? MESSAGE_QUEUE_CATEGORY_SUCCESS : MESSAGE_QUEUE_CATEGORY_ERROR);
       RARCH_LOG("[State] %s\n", msg);
    }
 

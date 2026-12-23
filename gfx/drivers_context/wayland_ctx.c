@@ -24,7 +24,7 @@
 #include <wayland-cursor.h>
 
 #include <string/stdstring.h>
-#include <lists/string_list.h>
+#include "../gpu_names.h"
 
 #ifdef HAVE_CONFIG_H
 #include "../../config.h"
@@ -99,7 +99,7 @@ static void gfx_ctx_wl_destroy_resources(gfx_ctx_wayland_data_t *wl)
    if (wl->gl_gpu_list)
    {
       video_driver_set_gpu_api_devices(wl_api, NULL);
-      string_list_free(wl->gl_gpu_list);
+      free(wl->gl_gpu_list);
       wl->gl_gpu_list = NULL;
    }
 
@@ -221,7 +221,7 @@ static bool gfx_ctx_wl_egl_init_context(gfx_ctx_wayland_data_t *wl)
       void *device         = NULL;
       settings_t *settings = config_get_ptr();
       if (wl->gl_gpu_list)
-         string_list_free(wl->gl_gpu_list);
+         free(wl->gl_gpu_list);
       wl->gl_gpu_list = egl_gpu_list_new();
       /* The device the index was chosen as, wherever the list now
        * puts it */
@@ -233,7 +233,7 @@ static bool gfx_ctx_wl_egl_init_context(gfx_ctx_wayland_data_t *wl)
          if ((device = egl_gpu_device_at(settings->ints.gl_gpu_index)))
             RARCH_LOG("[Wayland] Using GPU #%d: \"%s\".\n",
                   settings->ints.gl_gpu_index,
-                  wl->gl_gpu_list->elems[settings->ints.gl_gpu_index].data);
+                  gfx_gpu_name_at(wl->gl_gpu_list, settings->ints.gl_gpu_index));
          else
             RARCH_WARN("[Wayland] GPU #%d not found; using the default.\n",
                   settings->ints.gl_gpu_index);
@@ -269,7 +269,8 @@ static bool gfx_ctx_wl_egl_init_context(gfx_ctx_wayland_data_t *wl)
    /* HDR: an FP16 framebuffer the compositor is told is scRGB, as
     * OpenGL HDR is on Windows, and only where all of it is there. */
    if (     wl_api == GFX_CTX_OPENGL_API
-         && wl_color_scrgb_supported(&wl->color))
+         && (wl_color_scrgb_supported(&wl->color)
+             || wl_color_parametric_supported(&wl->color)))
    {
       unsigned hdr_mode = video_driver_hdr_main()->mode;
       if (hdr_mode > 0)
@@ -314,7 +315,8 @@ static void *gfx_ctx_wl_init(void *data)
          | VIDEO_FLAG_HDR10_SUPPORT
          | VIDEO_FLAG_SCRGB_SUPPORT);
    if (     wl_api == GFX_CTX_OPENGL_API
-         && wl_color_scrgb_supported(&wl->color)
+         && (wl_color_scrgb_supported(&wl->color)
+             || wl_color_parametric_supported(&wl->color))
          && egl_choose_scrgb_config(&wl->egl, false))
    {
       video_driver_modify_disp_flags(
@@ -336,16 +338,20 @@ static void *gfx_ctx_wl_init(void *data)
       {
          settings_t *settings = config_get_ptr();
          bool tagged          = false;
-         /* The frame's own luminances where the user asked for them and
-          * the compositor takes them; otherwise Windows-scRGB, as
-          * before */
-         if (     settings
-               && settings->bools.video_hdr_send_luminance
+         bool send_luminances = settings && settings->bools.video_hdr_send_luminance;
+         bool named_scrgb     = wl_color_scrgb_supported(&wl->color);
+         if ((send_luminances || !named_scrgb)
                && wl_color_parametric_supported(&wl->color))
+         {
+            /* With frame metadata disabled, describe the fixed scRGB
+             * scale with reference white at 80 nits. */
             tagged = wl_color_attach_luminances(&wl->color, wl->surface,
-                  video_driver_hdr_main()->paper_white_nits,
-                  video_driver_get_hdr_max_nits());
-         if (!tagged && !wl_color_attach_scrgb(&wl->color, wl->surface))
+                  send_luminances ? video_driver_hdr_main()->paper_white_nits : 80.0f,
+                  send_luminances ? video_driver_get_hdr_max_nits() : 0.0f);
+         }
+         if (!tagged && named_scrgb)
+            tagged = wl_color_attach_scrgb(&wl->color, wl->surface);
+         if (!tagged)
             RARCH_WARN("[Wayland] Could not tag the surface for HDR output.\n");
       }
    }

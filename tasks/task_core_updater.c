@@ -24,7 +24,6 @@
 #include <boolean.h>
 
 #include <string/stdstring.h>
-#include <lists/string_list.h>
 #include <file/file_path.h>
 #include <retro_dirent.h>
 #include <net/net_http.h>
@@ -93,7 +92,8 @@ typedef struct core_updater_list_handle
     * nothing reading core_list ever sees it half-built */
    core_updater_list_t* parse_list;
    retro_task_t *http_task;
-   http_transfer_data_t *http_data;
+   char *http_body;
+   size_t http_len;
    enum core_updater_list_status status;
    /* One reference for the task, one for the HTTP callback while a
     * transfer is pushed: a task cancelled mid-transfer retires before
@@ -107,16 +107,16 @@ typedef struct core_updater_list_handle
     * read core info for those alone */
    bool installed_only;
    /* Set by the HTTP callback on the main thread, polled by the
-    * worker: a release store after the payload (http_data,
+    * worker: a release store after the payload (http_body, http_len,
     * http_task_success) and an acquire load before reading it. */
    retro_atomic_int_t http_task_complete;
    bool http_task_success;
    /* Captured on the main thread at push: the handler runs on the
     * threaded task queue's worker and parses the core list against
     * these, never against the live settings. */
-   char dir_libretro[DIR_MAX_LENGTH];
-   char path_libretro_info[PATH_MAX_LENGTH];
-   char network_buildbot_url[PATH_MAX_LENGTH];
+   const char *dir_libretro;
+   const char *path_libretro_info;
+   const char *network_buildbot_url;
 } core_updater_list_handle_t;
 
 /* One store snapshot, shared by Update Installed Cores and each download
@@ -254,7 +254,7 @@ typedef struct core_updater_download_handle
  * hashed at (see 'Installed core CRC cache') */
 typedef struct
 {
-   char *name;      /* the core's listing filename */
+   const char *name; /* borrowed from the cache file or the installed-core list */
    int64_t size;
    int64_t mtime;
    uint32_t crc;
@@ -264,6 +264,7 @@ typedef struct
 typedef struct
 {
    core_crc_cache_entry_t *entries;
+   char *file_data;
    char *path;      /* NULL: no cache */
    size_t count;
    size_t cap;
@@ -321,9 +322,7 @@ typedef struct update_installed_cores_handle
     * handler runs on the worker and pushes the list task from
     * there, so the list task's captures come from here, not from
     * a settings read on the worker. */
-   char dir_libretro[DIR_MAX_LENGTH];
-   char path_libretro_info[PATH_MAX_LENGTH];
-   char network_buildbot_url[PATH_MAX_LENGTH];
+   core_updater_list_handle_t *pending_list;
 } update_installed_cores_handle_t;
 
 #if defined(ANDROID)
@@ -337,10 +336,10 @@ enum play_feature_delivery_install_task_status
 
 typedef struct play_feature_delivery_install_handle
 {
-   char *core_filename;
-   char *local_core_path;
+   const char *core_filename;
+   const char *local_core_path;
    char *backup_core_path;
-   char *display_name;
+   const char *display_name;
    enum play_feature_delivery_install_task_status status;
    bool success;
    bool core_already_installed;
@@ -358,8 +357,8 @@ enum play_feature_delivery_switch_cores_task_status
 
 typedef struct play_feature_delivery_switch_cores_handle
 {
-   char *path_dir_libretro;
-   char *path_libretro_info;
+   const char *path_dir_libretro;
+   const char *path_libretro_info;
    char *err_msg;
    core_updater_list_t* core_list;
    /* Completion of the install task this task is waiting on, shared
@@ -616,18 +615,7 @@ static void cb_task_core_updater_backup(
 static void free_core_updater_list_handle(
       core_updater_list_handle_t *list_handle)
 {
-   if (list_handle->http_data)
-   {
-      /* since we took ownership, we have to destroy it ourself */
-      if (list_handle->http_data->data)
-         free(list_handle->http_data->data);
-      /* the headers list task_http.c attaches is part of that
-       * ownership */
-      free(list_handle->http_data->headers);
-
-      free(list_handle->http_data);
-   }
-
+   free(list_handle->http_body);
    core_updater_list_free(list_handle->parse_list);
 
    free(list_handle);
@@ -646,35 +634,43 @@ static void cb_http_task_core_updater_get_list(
       retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
-   file_transfer_t *transf    = (file_transfer_t*)user_data;
+   core_updater_list_handle_t *list_handle =
+         (core_updater_list_handle_t*)user_data;
    http_transfer_data_t *data = (http_transfer_data_t*)task_data;
-   core_updater_list_handle_t *list_handle = NULL;
    bool ret                   = data && (!err || !*err);
+   (void)task;
 
-   if (transf)
+   /* Take only the successful body. The HTTP task retains
+    * its response and headers through cleanup. */
+   if (ret)
    {
-      if ((list_handle = (core_updater_list_handle_t*)transf->user_data))
-      {
-         task_set_data(task, NULL); /* going to pass ownership to list_handle */
-
-         list_handle->http_data         = data;
-         list_handle->http_task_success = ret;
-         retro_atomic_store_release_int(&list_handle->http_task_complete, 1);
-         task_queue_wake(list_handle->ident);
-      }
+      list_handle->http_body = data->data;
+      list_handle->http_len  = data->len;
+      data->data             = NULL;
    }
+   list_handle->http_task_success = ret;
+   retro_atomic_store_release_int(&list_handle->http_task_complete, 1);
+   task_queue_wake(list_handle->ident);
 
-   /* Log any error messages */
    if (!ret)
-      RARCH_ERR("[Core Updater] Download of core list \"%s\" failed: %s.\n",
-            (transf ? transf->path: "unknown"),
-            (err ? err : "unknown"));
-
-   if (transf)
-      free(transf);
+      RARCH_ERR("[Core Updater] Download of .index-extended from \"%s\" failed: %s.\n",
+            list_handle->network_buildbot_url, err ? err : "unknown");
 
    /* Last: the list task may have retired already */
    core_updater_list_handle_release(list_handle);
+}
+
+/* Keep the unencoded path off the handler's stack frame. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+static void core_updater_list_url(char *url, size_t size, const char *base)
+{
+   char path[PATH_MAX_LENGTH];
+   fill_pathname_join_special(path, base, ".index-extended", sizeof(path));
+   net_http_urlencode_full(url, path, size);
 }
 
 static void task_core_updater_get_list_handler(retro_task_t *task)
@@ -696,56 +692,23 @@ static void task_core_updater_get_list_handler(retro_task_t *task)
       case CORE_UPDATER_LIST_BEGIN:
          {
             char buildbot_url[PATH_MAX_LENGTH];
-            file_transfer_t *transf = NULL;
-            const char *net_buildbot_url;
 
-            /* Get core listing URL from the push-time capture */
-            net_buildbot_url = list_handle->network_buildbot_url;
-
-            if (!net_buildbot_url || !*net_buildbot_url)
+            if (!*list_handle->network_buildbot_url)
                goto task_finished;
 
-            fill_pathname_join_special(
-                  buildbot_url,
-                  net_buildbot_url,
-                  ".index-extended",
-                  sizeof(buildbot_url));
-
-            /* URL-encode in place using a stack buffer
-             * instead of heap-allocating a copy */
-            {
-               char tmp_url[PATH_MAX_LENGTH];
-               strlcpy(tmp_url, buildbot_url, sizeof(tmp_url));
-               buildbot_url[0] = '\0';
-               net_http_urlencode_full(
-                     buildbot_url, tmp_url, sizeof(buildbot_url));
-            }
-
+            core_updater_list_url(buildbot_url, sizeof(buildbot_url),
+                  list_handle->network_buildbot_url);
             if (!*buildbot_url)
                goto task_finished;
 
-            /* Configure file transfer object */
-            if (!(transf = (file_transfer_t*)calloc(1,
-                        sizeof(file_transfer_t))))
-               goto task_finished;
-
-            strlcpy(transf->path, buildbot_url, sizeof(transf->path));
-            transf->user_data = (void*)list_handle;
-
-            /* Push HTTP transfer task
-             * > The callback's reference is taken before the
-             *   push, which it may outrun; a failed push runs no
-             *   callback, so it is dropped again here along with
-             *   the transfer object */
+            /* The muted GET needs no download title. Give the callback
+             * its own reference before pushing since it may run before
+             * the push returns. A failed push runs no callback. */
             retro_atomic_fetch_add_int(&list_handle->refs, 1);
             if (!(list_handle->http_task = (retro_task_t*)
-                     task_push_http_transfer_file(
-                        buildbot_url, true, NULL,
-                        cb_http_task_core_updater_get_list, transf)))
-            {
-               free(transf);
+                     task_push_http_transfer(buildbot_url, true, NULL,
+                        cb_http_task_core_updater_get_list, list_handle)))
                retro_atomic_fetch_sub_int(&list_handle->refs, 1);
-            }
 
             /* Start waiting for HTTP transfer to complete */
             list_handle->status = CORE_UPDATER_LIST_WAIT;
@@ -762,7 +725,7 @@ static void task_core_updater_get_list_handler(retro_task_t *task)
                retro_atomic_store_release_int(
                      &list_handle->http_task_complete, 1);
 
-            /* Wait for task_push_http_transfer_file()
+            /* Wait for task_push_http_transfer()
              * callback to trigger */
             if (retro_atomic_load_acquire_int(
                      &list_handle->http_task_complete))
@@ -771,11 +734,10 @@ static void task_core_updater_get_list_handler(retro_task_t *task)
                 * parse in place; a failed transfer, or one with
                 * nothing in it, publishes an empty list */
                if (     list_handle->http_task_success
-                     && list_handle->http_data
                      && core_updater_list_parse_network_take(
                            list_handle->parse_list,
-                           (char*)list_handle->http_data->data,
-                           list_handle->http_data->len,
+                           list_handle->http_body,
+                           list_handle->http_len,
                            list_handle->installed_only
                               ? CORE_UPDATER_LIST_PARSE_INSTALLED_ONLY
                               : 0))
@@ -783,8 +745,8 @@ static void task_core_updater_get_list_handler(retro_task_t *task)
                else
                   list_handle->status = CORE_UPDATER_LIST_END;
 
-               if (list_handle->http_data)
-                  list_handle->http_data->data = NULL; /* taken */
+               /* The parser consumes its input even on failure. */
+               list_handle->http_body = NULL;
 
                if (!list_handle->http_task_success)
                {
@@ -930,20 +892,50 @@ static void cb_task_core_updater_get_list(
       core_updater_sub_task_done_signal(list_done, err);
 }
 
-/* The push with the three paths as values: reads no live settings,
- * so the worker that pushes the list task from the update-installed
- * handler can call it with its own push-time captures. */
+/* Prepare the fetch on the main thread. Its captured settings follow the
+ * handle so the HTTP callback can still read them after cancellation. */
+static core_updater_list_handle_t *core_updater_list_handle_new(
+      const settings_t *settings)
+{
+   core_updater_list_handle_t *handle;
+   const char *dir  = settings->paths.directory_libretro;
+   const char *info = settings->paths.path_libretro_info;
+   const char *url  = settings->paths.network_buildbot_url;
+   size_t dir_len   = strlen(dir);
+   size_t info_len  = strlen(info);
+   size_t url_len   = strlen(url);
+   char *tail;
+
+   if (dir_len >= DIR_MAX_LENGTH)
+      dir_len = DIR_MAX_LENGTH - 1;
+   if (info_len >= PATH_MAX_LENGTH)
+      info_len = PATH_MAX_LENGTH - 1;
+   if (url_len >= PATH_MAX_LENGTH)
+      url_len = PATH_MAX_LENGTH - 1;
+   handle = (core_updater_list_handle_t*)calloc(1,
+         sizeof(*handle) + dir_len + info_len + url_len + 3);
+   if (!handle)
+      return NULL;
+   tail = (char*)(handle + 1);
+   handle->dir_libretro = tail;
+   memcpy(tail, dir, dir_len);
+   tail += dir_len + 1;
+   handle->path_libretro_info = tail;
+   memcpy(tail, info, info_len);
+   tail += info_len + 1;
+   handle->network_buildbot_url = tail;
+   memcpy(tail, url, url_len);
+   return handle;
+}
+
+/* Takes ownership of list_handle, including on failure. */
 static void *task_push_get_core_updater_list_captured(
       core_updater_list_t* core_list, bool mute, bool refresh_menu,
-      bool installed_only,
-      core_updater_sub_task_done_t *list_done,
-      const char *dir_libretro, const char *path_libretro_info,
-      const char *network_buildbot_url)
+      bool installed_only, core_updater_sub_task_done_t *list_done,
+      core_updater_list_handle_t *list_handle)
 {
    task_finder_data_t find_data;
-   retro_task_t *task                      = NULL;
-   core_updater_list_handle_t *list_handle = (core_updater_list_handle_t*)
-         calloc(1, sizeof(core_updater_list_handle_t));
+   retro_task_t *task = NULL;
 
 #if defined(ANDROID)
    /* Regular core updater is disabled in
@@ -967,13 +959,6 @@ static void *task_push_get_core_updater_list_captured(
    list_handle->http_task          = NULL;
    retro_atomic_store_release_int(&list_handle->http_task_complete, 0);
    list_handle->http_task_success  = false;
-   list_handle->http_data          = NULL;
-   strlcpy(list_handle->dir_libretro, dir_libretro,
-         sizeof(list_handle->dir_libretro));
-   strlcpy(list_handle->path_libretro_info, path_libretro_info,
-         sizeof(list_handle->path_libretro_info));
-   strlcpy(list_handle->network_buildbot_url, network_buildbot_url,
-         sizeof(list_handle->network_buildbot_url));
    list_handle->status             = CORE_UPDATER_LIST_BEGIN;
 
    /* Concurrent downloads of the buildbot core listing
@@ -1034,9 +1019,7 @@ static void *task_push_get_core_updater_list_internal(
    settings_t *settings = config_get_ptr();
    return task_push_get_core_updater_list_captured(
          core_list, mute, refresh_menu, false, NULL,
-         settings->paths.directory_libretro,
-         settings->paths.path_libretro_info,
-         settings->paths.network_buildbot_url);
+         core_updater_list_handle_new(settings));
 }
 
 void *task_push_get_core_updater_list(
@@ -1346,10 +1329,7 @@ static void core_updater_download_handle_drop(
       core_updater_download_handle_t *download_handle)
 {
    if (retro_atomic_fetch_sub_int(&download_handle->holds, 1) == 1)
-   {
-      free(download_handle->remote_filename);
       free(download_handle);
-   }
 }
 
 static void free_core_updater_download_handle(core_updater_download_handle_t *download_handle)
@@ -1384,27 +1364,11 @@ static void free_core_updater_download_handle(core_updater_download_handle_t *do
     * reference and frees the record when it runs. */
    core_updater_sub_task_done_release(download_handle->backup_done);
 
-   if (download_handle->path_dir_libretro)
-      free(download_handle->path_dir_libretro);
-
-   if (download_handle->path_dir_core_assets)
-      free(download_handle->path_dir_core_assets);
-
-   if (download_handle->remote_core_path)
-      free(download_handle->remote_core_path);
-
    if (download_handle->local_download_path)
       free(download_handle->local_download_path);
 
-   if (download_handle->local_core_path)
-      free(download_handle->local_core_path);
-
-
    if (download_handle->staged_core_path)
       free(download_handle->staged_core_path);
-
-   if (download_handle->display_name)
-      free(download_handle->display_name);
 
    core_updater_download_handle_drop(download_handle);
 }
@@ -2455,6 +2419,58 @@ static bool task_core_updater_download_finder(retro_task_t *task, void *user_dat
    return false;
 }
 
+/* These inputs stay valid until the last finder or callback drops the
+ * handle. Staging may replace local_download_path, so it stays separate. */
+static core_updater_download_handle_t *core_updater_download_handle_new(
+      const core_updater_list_entry_t *entry, const char *core_dir,
+      const char *assets_dir)
+{
+   core_updater_download_handle_t *handle;
+   const char *input[6];
+   char *stored[6];
+   size_t lengths[6];
+   size_t size = sizeof(*handle);
+   char *tail;
+   unsigned i;
+
+   input[0] = core_dir;
+   input[1] = assets_dir && *assets_dir ? assets_dir : NULL;
+   input[2] = entry->remote_filename;
+   input[3] = entry->remote_core_path;
+   input[4] = entry->local_core_path;
+   input[5] = entry->display_name;
+   for (i = 0; i < ARRAY_SIZE(input); i++)
+   {
+      lengths[i] = input[i] ? strlen(input[i]) + 1 : 0;
+      if (lengths[i] > SIZE_MAX - size)
+         return NULL;
+      size += lengths[i];
+   }
+   if (!(handle = (core_updater_download_handle_t*)malloc(size)))
+      return NULL;
+   memset(handle, 0, sizeof(*handle));
+   tail = (char*)(handle + 1);
+   for (i = 0; i < ARRAY_SIZE(input); i++)
+   {
+      stored[i] = NULL;
+      if (lengths[i])
+      {
+         stored[i] = tail;
+         memcpy(tail, input[i], lengths[i]);
+         tail += lengths[i];
+      }
+   }
+   handle->path_dir_libretro = stored[0];
+   handle->path_dir_core_assets = stored[1];
+   handle->remote_filename = stored[2];
+   handle->remote_core_path = stored[3];
+   handle->local_core_path = stored[4];
+   handle->display_name = stored[5];
+   retro_atomic_int_init(&handle->refs, 1);
+   retro_atomic_int_init(&handle->holds, 1);
+   return handle;
+}
+
 static void *task_push_core_updater_download_internal(
       core_updater_list_t* core_list,
       const char *filename, uint32_t crc, bool mute,
@@ -2471,8 +2487,7 @@ static void *task_push_core_updater_download_internal(
    char local_download_path[PATH_MAX_LENGTH];
    const core_updater_list_entry_t *list_entry     = NULL;
    retro_task_t *task                              = NULL;
-   core_updater_download_handle_t *download_handle = (core_updater_download_handle_t*)
-         calloc(1, sizeof(core_updater_download_handle_t));
+   core_updater_download_handle_t *download_handle = NULL;
 
    task_title[0]          = '\0';
    local_download_path[0] = '\0';
@@ -2486,17 +2501,10 @@ static void *task_push_core_updater_download_internal(
 
    /* Sanity check */
    if (   !core_list
-       || (!filename || !*filename)
-       || !download_handle)
+       || (!filename || !*filename))
       goto error;
 
-#ifdef HAVE_CORE_SIGNATURES
-   download_handle->trust    = core_updater_trust_ref(trust);
-   download_handle->sig_only = sig_only && trust;
-#else
-   (void)trust;
-   (void)sig_only;
-#endif
+
 
    /* Get core updater list entry */
    if (!core_updater_list_get_filename(
@@ -2541,17 +2549,24 @@ static void *task_push_core_updater_download_internal(
          list_entry->remote_filename,
          sizeof(local_download_path));
 
+   download_handle = core_updater_download_handle_new(list_entry,
+         path_dir_libretro, path_dir_core_assets);
+   if (!download_handle)
+      goto error;
+#ifdef HAVE_CORE_SIGNATURES
+   download_handle->trust    = core_updater_trust_ref(trust);
+   download_handle->sig_only = sig_only && trust;
+#else
+   (void)trust;
+   (void)sig_only;
+#endif
+
    /* Configure handle */
    download_handle->auto_backup              = auto_backup;
    download_handle->backup_compress          = backup_compress;
    download_handle->auto_backup_history_size = auto_backup_history_size;
-   download_handle->path_dir_libretro        = strdup(path_dir_libretro);
-   download_handle->path_dir_core_assets     = (path_dir_core_assets && *path_dir_core_assets) ? strdup(path_dir_core_assets) : NULL ;
-   download_handle->remote_filename          = strdup(list_entry->remote_filename);
-   download_handle->remote_core_path         = strdup(list_entry->remote_core_path);
-   download_handle->local_download_path      = strdup(local_download_path);
-   download_handle->local_core_path          = strdup(list_entry->local_core_path);
-   download_handle->display_name             = strdup(list_entry->display_name);
+   if (!(download_handle->local_download_path = strdup(local_download_path)))
+      goto error;
    download_handle->local_crc                = crc;
    download_handle->remote_crc               = list_entry->crc;
    download_handle->crc_match                = false;
@@ -2565,8 +2580,6 @@ static void *task_push_core_updater_download_internal(
    download_handle->backup_task              = NULL;
    download_handle->backup_done              = NULL;
    download_handle->status                   = CORE_UPDATER_DOWNLOAD_BEGIN;
-   retro_atomic_int_init(&download_handle->refs, 1);
-   retro_atomic_int_init(&download_handle->holds, 1);
 
    /* Concurrent downloads of the same file are not allowed */
    find_data.func     = task_core_updater_download_finder;
@@ -2678,9 +2691,8 @@ void *task_push_core_updater_download(
 
 static void core_crc_cache_free(core_crc_cache_t *cache)
 {
-   size_t i;
-   for (i = 0; i < cache->count; i++)
-      free(cache->entries[i].name);
+   free(cache->file_data);
+   cache->file_data = NULL;
    free(cache->entries);
    free(cache->path);
    cache->entries = NULL;
@@ -2717,8 +2729,7 @@ static core_crc_cache_entry_t *core_crc_cache_add(core_crc_cache_t *cache,
    }
 
    entry = &cache->entries[cache->count];
-   if (!(entry->name = strdup(name)))
-      return NULL;
+   entry->name  = name;
    entry->size  = size;
    entry->mtime = mtime;
    entry->crc   = crc;
@@ -2787,7 +2798,6 @@ static void core_crc_cache_load(core_crc_cache_t *cache)
       const char *line_end;
       const char *name;
       size_t name_len;
-      char name_buf[PATH_MAX_LENGTH];
 
       /* To the next line */
       while (p < end && (*p == '\n' || *p == '\r'))
@@ -2813,23 +2823,26 @@ static void core_crc_cache_load(core_crc_cache_t *cache)
       name_len = (size_t)(line_end - name);
       if (name_len > 0 && name[name_len - 1] == '\r')
          name_len--;
-      p        = line_end;
+      p        = line_end < end ? line_end + 1 : end;
 
       if (     name_len == 0
-            || name_len >= sizeof(name_buf)
+            || name_len >= PATH_MAX_LENGTH
             || crc > 0xFFFFFFFFu
             || crc == 0)
          continue;
 
-      memcpy(name_buf, name, name_len);
-      name_buf[name_len] = '\0';
-
-      if (!core_crc_cache_find(cache, name_buf))
-         core_crc_cache_add(cache, name_buf,
+      /* filestream_read_file supplies a writable trailing NUL even when
+       * the final line has no newline. */
+      ((char*)name)[name_len] = '\0';
+      if (!core_crc_cache_find(cache, name))
+         core_crc_cache_add(cache, name,
                (int64_t)size, (int64_t)mtime, (uint32_t)crc);
    }
 
-   free(buf);
+   if (cache->count)
+      cache->file_data = (char*)buf;
+   else
+      free(buf);
 }
 
 /* The cached CRC of @name, if its file still has @size and @mtime.
@@ -2884,7 +2897,8 @@ static void core_crc_cache_save(core_crc_cache_t *cache)
 
    cap = STRLEN_CONST(CORE_CRC_CACHE_HEADER) + 2;
    for (i = 0; i < cache->count; i++)
-      cap += strlen(cache->entries[i].name) + 64;
+      if (cache->entries[i].seen)
+         cap += strlen(cache->entries[i].name) + 64;
    if (!(text = (char*)malloc(cap)))
       return;
 
@@ -2930,15 +2944,10 @@ static char *core_crc_cache_path(const char *dir_libretro,
 /* Update installed cores */
 /**************************/
 
-static void free_update_installed_cores_handle(
+static void update_installed_cores_handle_deinit(
       update_installed_cores_handle_t *update_installed_handle)
 {
-   if (update_installed_handle->path_dir_libretro)
-      free(update_installed_handle->path_dir_libretro);
-
-   if (update_installed_handle->path_dir_core_assets)
-      free(update_installed_handle->path_dir_core_assets);
-
+   free(update_installed_handle->pending_list);
    /* A child still pending - this task was cancelled while waiting
     * on it - keeps running and retires later.  Its callback holds
     * the other reference, so letting go here leaves the record to
@@ -2956,16 +2965,13 @@ static void free_update_installed_cores_handle(
    core_updater_sub_task_done_release(
          update_installed_handle->download_done);
 
-   core_updater_list_free(update_installed_handle->core_list);
-
    core_crc_cache_free(&update_installed_handle->crc_cache);
+   core_updater_list_free(update_installed_handle->core_list);
 
 #ifdef HAVE_CORE_SIGNATURES
    core_updater_trust_release(update_installed_handle->trust);
 #endif
 
-   free(update_installed_handle);
-   update_installed_handle = NULL;
 }
 
 /* Walks the core list and checks each installed core against the
@@ -3203,12 +3209,12 @@ static void task_update_installed_cores_handler(retro_task_t *task)
          if ((update_installed_handle->list_done =
                   core_updater_sub_task_done_new(task->ident)))
          {
+            core_updater_list_handle_t *list = update_installed_handle->pending_list;
+            update_installed_handle->pending_list = NULL;
             if (!task_push_get_core_updater_list_captured(
                      update_installed_handle->core_list,
                      true, false, true, update_installed_handle->list_done,
-                     update_installed_handle->dir_libretro,
-                     update_installed_handle->path_libretro_info,
-                     update_installed_handle->network_buildbot_url))
+                     list))
             {
                /* No task, so no callback: both references are ours */
                free(update_installed_handle->list_done);
@@ -3351,21 +3357,13 @@ static void task_update_installed_cores_handler(retro_task_t *task)
 task_finished:
    if (task)
    {
-      /* Clear the state pointer before the handle is freed.  The
-       * worker runs handlers with running_lock released and the task
-       * still linked into tasks_running, so a task that has finished
-       * here stays visible to retro_task_threaded_find() until the
-       * worker retires it.  The finders in this file dereference
-       * task->state, so leaving it pointing at freed memory is a
-       * use-after-free - task_core_updater_download_finder() strcmps
-       * through it, which is a hard crash the moment
-       * task_update_installed_cores_handler() pushes the next core. */
+      /* Child tasks retain their own paths and completion records. */
       task->state = NULL;
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
    }
 
    if (update_installed_handle)
-      free_update_installed_cores_handle(update_installed_handle);
+      update_installed_cores_handle_deinit(update_installed_handle);
 }
 
 static bool task_update_installed_cores_finder(retro_task_t *task, void *user_data)
@@ -3383,22 +3381,44 @@ void task_push_update_installed_cores(
       const char *path_dir_core_assets)
 {
    task_finder_data_t find_data;
-   retro_task_t *task                                       = NULL;
-   update_installed_cores_handle_t *update_installed_handle =
-         (update_installed_cores_handle_t*)
-               calloc(1, sizeof(update_installed_cores_handle_t));
+   retro_task_t *task;
+   update_installed_cores_handle_t *update_installed_handle;
+   size_t core_size, assets_size;
+   char *paths;
 
 #if defined(ANDROID)
-   /* Regular core updater is disabled in
-    * Play Store builds */
    if (play_feature_delivery_enabled())
-      goto error;
+      return;
 #endif
+   if (!path_dir_libretro || !*path_dir_libretro)
+      return;
 
-   /* Sanity check */
-   if (  !update_installed_handle
-       || (!path_dir_libretro || !*path_dir_libretro))
-      goto error;
+   /* Only one instance of this task may run at a time. */
+   find_data.func     = task_update_installed_cores_finder;
+   find_data.userdata = NULL;
+   if (task_queue_find(&find_data))
+      return;
+
+   core_size = strlen(path_dir_libretro) + 1;
+   assets_size = path_dir_core_assets && *path_dir_core_assets
+         ? strlen(path_dir_core_assets) + 1 : 0;
+   if (core_size > SIZE_MAX - sizeof(*update_installed_handle)
+         || assets_size > SIZE_MAX - sizeof(*update_installed_handle) - core_size)
+      return;
+   task = task_init_with_state(sizeof(*update_installed_handle) + core_size + assets_size);
+   if (!task)
+      return;
+   update_installed_handle = (update_installed_cores_handle_t*)task->state;
+   memset(update_installed_handle, 0, sizeof(*update_installed_handle));
+   paths = (char*)(update_installed_handle + 1);
+   memcpy(paths, path_dir_libretro, core_size);
+   update_installed_handle->path_dir_libretro = paths;
+   if (assets_size)
+   {
+      paths += core_size;
+      memcpy(paths, path_dir_core_assets, assets_size);
+      update_installed_handle->path_dir_core_assets = paths;
+   }
 
 #ifdef HAVE_CORE_SIGNATURES
    /* Read here, on the main thread, for every download the run pushes */
@@ -3412,23 +3432,9 @@ void task_push_update_installed_cores(
    update_installed_handle->auto_backup_compress     =
          config_get_ptr()->bools.core_updater_auto_backup_compress;
    update_installed_handle->auto_backup_history_size = auto_backup_history_size;
-   /* Captured here, on the main thread: the handler pushes the list
-    * task from the worker with these. */
-   {
-      settings_t *settings = config_get_ptr();
-      strlcpy(update_installed_handle->dir_libretro,
-            settings->paths.directory_libretro,
-            sizeof(update_installed_handle->dir_libretro));
-      strlcpy(update_installed_handle->path_libretro_info,
-            settings->paths.path_libretro_info,
-            sizeof(update_installed_handle->path_libretro_info));
-      strlcpy(update_installed_handle->network_buildbot_url,
-            settings->paths.network_buildbot_url,
-            sizeof(update_installed_handle->network_buildbot_url));
-   }
-   update_installed_handle->path_dir_libretro        = strdup(path_dir_libretro);
-   update_installed_handle->path_dir_core_assets     = (!path_dir_core_assets || !*path_dir_core_assets) ?
-         NULL : strdup(path_dir_core_assets);
+   update_installed_handle->pending_list = core_updater_list_handle_new(config_get_ptr());
+   if (!update_installed_handle->pending_list)
+      goto error;
    update_installed_handle->core_list                = core_updater_list_init();
    update_installed_handle->crc_cache.path           = core_crc_cache_path(
          path_dir_libretro, path_dir_core_assets);
@@ -3446,20 +3452,8 @@ void task_push_update_installed_cores(
    if (!update_installed_handle->core_list)
       goto error;
 
-   /* Only one instance of this task may run at a time */
-   find_data.func     = task_update_installed_cores_finder;
-   find_data.userdata = NULL;
-
-   if (task_queue_find(&find_data))
-      goto error;
-
-   /* Create task */
-   if (!(task = task_init()))
-      goto error;
-
    /* Configure task */
    task->handler          = task_update_installed_cores_handler;
-   task->state            = update_installed_handle;
    task->title            = strdup(msg_hash_to_str(MSG_FETCHING_CORE_LIST));
    task->progress         = 0;
    task->progress_cb      = task_window_progress_cb;
@@ -3475,17 +3469,8 @@ void task_push_update_installed_cores(
    return;
 
 error:
-
-   /* Clean up task */
-   if (task)
-   {
-      free(task);
-      task = NULL;
-   }
-
-   /* Clean up handle */
-   if (update_installed_handle)
-      free_update_installed_cores_handle(update_installed_handle);
+   update_installed_cores_handle_deinit(update_installed_handle);
+   free(task);
 }
 
 #if defined(ANDROID)
@@ -3493,23 +3478,37 @@ error:
 /* Play feature delivery core install */
 /**************************************/
 
-static void free_play_feature_delivery_install_handle(
-      play_feature_delivery_install_handle_t *pfd_install_handle)
+/* Snapshot each input behind the task state and return its owned view.
+ * A held install can start after the updater list has been released. */
+static retro_task_t *pfd_task_new(size_t state_size, const char **paths,
+      unsigned count)
 {
-   if (pfd_install_handle->core_filename)
-      free(pfd_install_handle->core_filename);
+   size_t lengths[3];
+   size_t size = state_size;
+   retro_task_t *task;
+   char *tail;
+   unsigned i;
 
-   if (pfd_install_handle->local_core_path)
-      free(pfd_install_handle->local_core_path);
-
-   if (pfd_install_handle->backup_core_path)
-      free(pfd_install_handle->backup_core_path);
-
-   if (pfd_install_handle->display_name)
-      free(pfd_install_handle->display_name);
-
-   free(pfd_install_handle);
-   pfd_install_handle = NULL;
+   if (count > ARRAY_SIZE(lengths))
+      return NULL;
+   for (i = 0; i < count; i++)
+   {
+      lengths[i] = strlen(paths[i]) + 1;
+      if (lengths[i] > SIZE_MAX - size)
+         return NULL;
+      size += lengths[i];
+   }
+   if (!(task = task_init_with_state(size)))
+      return NULL;
+   memset(task->state, 0, state_size);
+   tail = (char*)task->state + state_size;
+   for (i = 0; i < count; i++)
+   {
+      memcpy(tail, paths[i], lengths[i]);
+      paths[i] = tail;
+      tail += lengths[i];
+   }
+   return task;
 }
 
 static void task_play_feature_delivery_core_install_handler(
@@ -3724,21 +3723,13 @@ static void task_play_feature_delivery_core_install_handler(
 task_finished:
    if (task)
    {
-      /* Clear the state pointer before the handle is freed.  The
-       * worker runs handlers with running_lock released and the task
-       * still linked into tasks_running, so a task that has finished
-       * here stays visible to retro_task_threaded_find() until the
-       * worker retires it.  The finders in this file dereference
-       * task->state, so leaving it pointing at freed memory is a
-       * use-after-free - task_core_updater_download_finder() strcmps
-       * through it, which is a hard crash the moment
-       * task_update_installed_cores_handler() pushes the next core. */
+      /* Finished tasks can still be visible to queue finders. */
       task->state = NULL;
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
    }
 
    if (pfd_install_handle)
-      free_play_feature_delivery_install_handle(pfd_install_handle);
+      free(pfd_install_handle->backup_core_path);
 }
 
 /* An install that has finished is no longer downloading, even while
@@ -3804,30 +3795,29 @@ static void *task_push_play_feature_delivery_core_install_internal(
       bool mute,
       core_updater_sub_task_done_t *install_done)
 {
+   const char *paths[3];
    bool hold = false;
    size_t _len;
    task_finder_data_t find_data;
    char task_title[128];
    const core_updater_list_entry_t *list_entry                = NULL;
    retro_task_t *task                                         = NULL;
-   play_feature_delivery_install_handle_t *pfd_install_handle = (play_feature_delivery_install_handle_t*)
-         calloc(1, sizeof(play_feature_delivery_install_handle_t));
+   play_feature_delivery_install_handle_t *pfd_install_handle;
 
    /* Sanity check */
    if (   !core_list
        ||  (!filename || !*filename)
-       || !pfd_install_handle
        || !play_feature_delivery_enabled())
-      goto error;
+      return NULL;
 
    /* Get core updater list entry */
    if (!core_updater_list_get_filename(
          core_list, filename, &list_entry))
-      goto error;
+      return NULL;
 
    if (   (!list_entry->local_core_path || !*list_entry->local_core_path)
        || (!list_entry->display_name || !*list_entry->display_name))
-      goto error;
+      return NULL;
 
    /* Only one core may be downloaded at a time: a pick from the menu
     * waits behind it, once, and anything else is refused */
@@ -3838,30 +3828,28 @@ static void *task_push_play_feature_delivery_core_install_internal(
    {
       unsigned i;
       if (install_done || pfd_installs_held_count >= PFD_INSTALLS_HELD_MAX)
-         goto error;
+         return NULL;
       for (i = 0; i < pfd_installs_held_count; i++)
       {
          play_feature_delivery_install_handle_t *h =
             (play_feature_delivery_install_handle_t*)
             pfd_installs_held[i]->state;
          if (string_is_equal(h->core_filename, list_entry->remote_filename))
-            goto error;
+            return NULL;
       }
       hold = true;
    }
 
-   /* Configure handle */
-   pfd_install_handle->core_filename          = strdup(list_entry->remote_filename);
-   pfd_install_handle->local_core_path        = strdup(list_entry->local_core_path);
-   pfd_install_handle->backup_core_path       = NULL;
-   pfd_install_handle->display_name           = strdup(list_entry->display_name);
-   pfd_install_handle->success                = false;
-   pfd_install_handle->core_already_installed = false;
-   pfd_install_handle->status                 = PLAY_FEATURE_DELIVERY_INSTALL_BEGIN;
-
-   /* Create task */
-   if (!(task = task_init()))
-      goto error;
+   paths[0] = list_entry->remote_filename;
+   paths[1] = list_entry->local_core_path;
+   paths[2] = list_entry->display_name;
+   if (!(task = pfd_task_new(sizeof(*pfd_install_handle), paths, ARRAY_SIZE(paths))))
+      return NULL;
+   pfd_install_handle = (play_feature_delivery_install_handle_t*)task->state;
+   pfd_install_handle->core_filename   = paths[0];
+   pfd_install_handle->local_core_path = paths[1];
+   pfd_install_handle->display_name    = paths[2];
+   pfd_install_handle->status          = PLAY_FEATURE_DELIVERY_INSTALL_BEGIN;
 
    /* Configure task */
    _len = strlcpy(task_title, msg_hash_to_str(MSG_UPDATING_CORE),
@@ -3871,7 +3859,6 @@ static void *task_push_play_feature_delivery_core_install_internal(
          sizeof(task_title) - _len);
 
    task->handler          = task_play_feature_delivery_core_install_handler;
-   task->state            = pfd_install_handle;
    task->title            = strdup(task_title);
    task->progress         = 0;
    task->progress_cb      = task_window_progress_cb;
@@ -3893,21 +3880,6 @@ static void *task_push_play_feature_delivery_core_install_internal(
       pfd_install_start(task);
 
    return task;
-
-error:
-
-   /* Clean up task */
-   if (task)
-   {
-      free(task);
-      task = NULL;
-   }
-
-   /* Clean up handle */
-   if (pfd_install_handle)
-      free_play_feature_delivery_install_handle(pfd_install_handle);
-
-   return NULL;
 }
 
 void *task_push_play_feature_delivery_core_install(
@@ -3926,15 +3898,9 @@ void *task_push_play_feature_delivery_core_install(
 /* Play feature delivery switch installed cores */
 /************************************************/
 
-static void free_play_feature_delivery_switch_cores_handle(
+static void pfd_switch_handle_deinit(
       play_feature_delivery_switch_cores_handle_t *pfd_switch_cores_handle)
 {
-   if (pfd_switch_cores_handle->path_dir_libretro)
-      free(pfd_switch_cores_handle->path_dir_libretro);
-
-   if (pfd_switch_cores_handle->path_libretro_info)
-      free(pfd_switch_cores_handle->path_libretro_info);
-
    if (pfd_switch_cores_handle->err_msg)
       free(pfd_switch_cores_handle->err_msg);
 
@@ -3945,9 +3911,6 @@ static void free_play_feature_delivery_switch_cores_handle(
          pfd_switch_cores_handle->install_done);
 
    core_updater_list_free(pfd_switch_cores_handle->core_list);
-
-   free(pfd_switch_cores_handle);
-   pfd_switch_cores_handle = NULL;
 }
 
 static void task_play_feature_delivery_switch_cores_handler(
@@ -3978,7 +3941,7 @@ static void task_play_feature_delivery_switch_cores_handler(
              * detailed checking - just report any problems
              * to the user as a generic 'failed to retrieve
              * core list' error */
-            struct string_list *available_cores =
+            char **available_cores =
                   play_feature_delivery_available_cores();
             bool ret                        = false;
 
@@ -3996,7 +3959,7 @@ static void task_play_feature_delivery_switch_cores_handler(
                   pfd_switch_cores_handle->path_libretro_info,
                   available_cores);
 
-            string_list_free(available_cores);
+            play_feature_delivery_free_cores(available_cores);
 
             /* Cache list size */
             if (ret)
@@ -4208,21 +4171,13 @@ static void task_play_feature_delivery_switch_cores_handler(
 task_finished:
    if (task)
    {
-      /* Clear the state pointer before the handle is freed.  The
-       * worker runs handlers with running_lock released and the task
-       * still linked into tasks_running, so a task that has finished
-       * here stays visible to retro_task_threaded_find() until the
-       * worker retires it.  The finders in this file dereference
-       * task->state, so leaving it pointing at freed memory is a
-       * use-after-free - task_core_updater_download_finder() strcmps
-       * through it, which is a hard crash the moment
-       * task_update_installed_cores_handler() pushes the next core. */
+      /* Finished tasks can still be visible to queue finders. */
       task->state = NULL;
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
    }
 
    if (pfd_switch_cores_handle)
-      free_play_feature_delivery_switch_cores_handle(pfd_switch_cores_handle);
+      pfd_switch_handle_deinit(pfd_switch_cores_handle);
 }
 
 static bool task_play_feature_delivery_switch_cores_finder(
@@ -4237,46 +4192,36 @@ void task_push_play_feature_delivery_switch_installed_cores(
       const char *path_libretro_info)
 {
    task_finder_data_t find_data;
-   retro_task_t *task                                                   = NULL;
-   play_feature_delivery_switch_cores_handle_t *pfd_switch_cores_handle =
-         (play_feature_delivery_switch_cores_handle_t*)
-               calloc(1, sizeof(play_feature_delivery_switch_cores_handle_t));
+   retro_task_t *task;
+   play_feature_delivery_switch_cores_handle_t *pfd_switch_cores_handle;
+   const char *paths[2];
 
-   /* Sanity check */
    if (    (!path_dir_libretro || !*path_dir_libretro)
        ||  (!path_libretro_info || !*path_libretro_info)
-       || !pfd_switch_cores_handle
        || !play_feature_delivery_enabled())
-      goto error;
+      return;
 
-   /* Only one instance of this task my run at a time */
    find_data.func     = task_play_feature_delivery_switch_cores_finder;
    find_data.userdata = NULL;
-
    if (task_queue_find(&find_data))
-      goto error;
+      return;
 
-   /* Configure handle */
-   pfd_switch_cores_handle->path_dir_libretro  = strdup(path_dir_libretro);
-   pfd_switch_cores_handle->path_libretro_info = strdup(path_libretro_info);
-   pfd_switch_cores_handle->err_msg            = NULL;
-   pfd_switch_cores_handle->core_list          = core_updater_list_init();
-   pfd_switch_cores_handle->install_done       = NULL;
-   pfd_switch_cores_handle->list_size          = 0;
-   pfd_switch_cores_handle->list_index         = 0;
-   pfd_switch_cores_handle->installed_index    = 0;
+   paths[0] = path_dir_libretro;
+   paths[1] = path_libretro_info;
+   if (!(task = pfd_task_new(sizeof(*pfd_switch_cores_handle), paths, ARRAY_SIZE(paths))))
+      return;
+   pfd_switch_cores_handle = (play_feature_delivery_switch_cores_handle_t*)task->state;
+   pfd_switch_cores_handle->path_dir_libretro  = paths[0];
+   pfd_switch_cores_handle->path_libretro_info = paths[1];
    pfd_switch_cores_handle->status             = PLAY_FEATURE_DELIVERY_SWITCH_CORES_BEGIN;
-
-   if (!pfd_switch_cores_handle->core_list)
-      goto error;
-
-   /* Create task */
-   if (!(task = task_init()))
-      goto error;
+   if (!(pfd_switch_cores_handle->core_list = core_updater_list_init()))
+   {
+      free(task);
+      return;
+   }
 
    /* Configure task */
    task->handler          = task_play_feature_delivery_switch_cores_handler;
-   task->state            = pfd_switch_cores_handle;
    task->title            = strdup(msg_hash_to_str(MSG_SCANNING_CORES));
    task->progress         = 0;
    task->progress_cb      = task_window_progress_cb;
@@ -4288,19 +4233,5 @@ void task_push_play_feature_delivery_switch_installed_cores(
 
    /* Push task */
    task_queue_push(task);
-
-   return;
-
-error:
-   /* Clean up task */
-   if (task)
-   {
-      free(task);
-      task = NULL;
-   }
-
-   /* Clean up handle */
-   if (pfd_switch_cores_handle)
-      free_play_feature_delivery_switch_cores_handle(pfd_switch_cores_handle);
 }
 #endif

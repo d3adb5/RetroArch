@@ -2,7 +2,7 @@
  * feeder references, stubbed down to what the race under test needs.
  *
  * data_transfer_open_window() refusing is what keeps the handler's
- * non-dead path short: it bails to the classic loader, whose task_init()
+ * non-dead path short: it bails to the classic loader, whose task_init_with_state()
  * here returns none, so a pass costs a read of dead and little else.
  * That read is the whole point, so nothing below should do real work. */
 #include <stdint.h>
@@ -72,10 +72,27 @@ void  *nbio_xfer_ptr(void *n, size_t *len) { (void)n; if (len) *len = 0; return 
 void   nbio_xfer_close(void *n) { (void)n; }
 bool   task_file_load_handler(retro_task_t *task) { (void)task; return true; }
 
-/* No task is ever handed out, so the bail path's push returns at once. */
-retro_task_t *task_init(void) { return NULL; }
-bool   task_queue_push(retro_task_t *task) { (void)task; return false; }
-void   task_set_data(retro_task_t *task, void *data) { (void)task; (void)data; }
+/* Only the request lifetime tests accept tasks. */
+bool stub_load_enabled;
+retro_task_t *stub_load;
+retro_task_t *task_init_with_state(size_t size)
+{
+   retro_task_t *task;
+   if (!stub_load_enabled || size > (size_t)-1 - sizeof(*task))
+      return NULL;
+   task = (retro_task_t*)calloc(1, sizeof(*task) + size);
+   if (task)
+      task->state = task + 1;
+   return task;
+}
+
+bool task_queue_push(retro_task_t *task)
+{
+   stub_load = task;
+   return true;
+}
+
+void task_set_data(retro_task_t *task, void *data) { task->task_data = data; }
 
 /* The feeder's parks, for the steady-state lanes. */
 unsigned     stub_parks        = 0;
@@ -87,8 +104,7 @@ void task_queue_park(retro_task_t *task, retro_time_t horizon_usec)
    stub_park_horizon = horizon_usec;
 }
 
-/* task_queue.c is not linked - it owns task_init() too - so the two
- * flag helpers the feeder uses come from here, on the task's own word. */
+/* The feeder uses the flags on the task itself. */
 void task_set_flags(retro_task_t *task, uint8_t flags, bool set)
 {
    if (!task)
@@ -106,5 +122,5 @@ uint8_t task_get_flags(retro_task_t *task)
 
 /* file_path.c has path_get_size(), but it wants the VFS wired up; the
  * feeder only asks for a size it then bails on. */
-int32_t path_get_size(const char *path) { (void)path; return -1; }
-void    mem_stats_free(void *p) { free(p); }
+int64_t path_get_size(const char *path) { (void)path; return -1; }
+uint64_t mem_stats_free(void) { return 0; }

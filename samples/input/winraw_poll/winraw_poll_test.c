@@ -48,6 +48,7 @@
  * not have the focus. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <retro_atomic.h>
 #include <windows.h>
@@ -65,7 +66,45 @@ static BOOL WINAPI test_peek_message(LPMSG msg, HWND wnd, UINT first,
 }
 #define PeekMessageA test_peek_message
 
+static const void *watched_queue;
+static unsigned queue_copies;
+
+static void *test_copy(void *dst, const void *src, size_t len)
+{
+   if (src == watched_queue)
+      queue_copies++;
+   return memcpy(dst, src, len);
+}
+
+static unsigned test_shift;
+static int test_bulk;
+
+static UINT WINAPI test_raw_buffer(PRAWINPUT buf, PUINT size, UINT header)
+{
+   unsigned i;
+   if (!test_bulk)
+      return GetRawInputBuffer(buf, size, header);
+   if (*size < 3 * 64)
+      return (UINT)-1;
+   memset(buf, 0, 3 * 64);
+   for (i = 0; i < 3; i++)
+   {
+      RAWINPUT *ri = (RAWINPUT*)((BYTE*)buf + i * 64);
+      RAWHID *hid  = (RAWHID*)((BYTE*)&ri->data + test_shift);
+      ri->header.dwType  = RIM_TYPEHID;
+      ri->header.dwSize  = 64;
+      ri->header.hDevice = (HANDLE)(uintptr_t)(i == 2 ? 2 : 1);
+      hid->dwSizeHid     = 7;
+      hid->dwCount       = i == 1 ? 1 : 2;
+   }
+   return 3;
+}
+
+#define GetRawInputBuffer test_raw_buffer
+#define memcpy test_copy
 #include "input/drivers/winraw_input.c"
+#undef memcpy
+#undef GetRawInputBuffer
 #include "gfx/common/win32_foreground.h"
 
 /* The frontend, as far as the driver links against it. */
@@ -94,9 +133,11 @@ void input_keyboard_pins_set_devices(const char (*base)[64], unsigned n)
       input_pins_identities(stub_pin_ident, base, n);
    stub_pin_listed = n;
 }
+static unsigned winraw_test_choices;
 int input_keyboard_port_choice(unsigned port)
 {
    int8_t choice[MAX_USERS];
+   winraw_test_choices++;
    input_pins_resolve(choice,
          (const char (*)[INPUT_PIN_LEN])stub_settings.arrays.input_keyboard_device,
          stub_settings.uints.input_keyboard_index, MAX_USERS,
@@ -273,11 +314,20 @@ bool win32_hotplug_due(void) { return false; }
 #define SEEN_MAX 64
 static struct { bool down; unsigned code; uint16_t mod; DWORD tid; } seen[SEEN_MAX];
 static unsigned seen_n;
+static winraw_input_t *refill;
 
 void input_keyboard_event(bool down, unsigned code, uint32_t character,
       uint16_t mod, unsigned device)
 {
    (void)character; (void)device;
+   if (refill)
+   {
+      /* A callback may immediately reuse the queue. */
+      refill->kev[0] = WINRAW_KEV_PACK(0x20, true, 0);
+      refill->kev[1] = WINRAW_KEV_PACK(0x21, true, 0);
+      refill->kev_n  = 2;
+      refill = NULL;
+   }
    if (seen_n < SEEN_MAX)
    {
       seen[seen_n].down = down;
@@ -297,10 +347,13 @@ uint16_t win32_get_keyboard_mods(void) { return published_mods; }
 /* the controller driver's entry for reports read in bulk */
 static unsigned hid_taken;
 static DWORD    hid_taken_size;
+static unsigned hid_following;
 void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
-      DWORD report_size, DWORD count)
+      DWORD report_size, DWORD count, const RAWHID *following)
 {
    (void)device; (void)data;
+   if (test_bulk && following && hid_taken < 3)
+      hid_following |= 1u << hid_taken;
    hid_taken++;
    hid_taken_size = report_size * count;
 }
@@ -425,6 +478,12 @@ static unsigned wm_input_waiting(void)
    return n;
 }
 
+static void winraw_test_press(winraw_input_t *input, unsigned mcode)
+{
+   unsigned bit = winraw_kb_bit(mcode);
+   input->kb_keys[bit >> 3] |= (uint8_t)(1 << (bit & 7));
+}
+
 int main(void)
 {
    DWORD  main_tid = GetCurrentThreadId();
@@ -445,6 +504,59 @@ int main(void)
    if (!wr)
       return 1;
    CHECK(!wr->window, "init made the window");
+   wr->kb_focus = true;
+   CHECK(sizeof(wr->kb_keys) == WINRAW_KB_BYTES,
+         "combined keyboard uses %u bytes", (unsigned)sizeof(wr->kb_keys));
+   winraw_test_choices = 0;
+   winraw_input_state(wr, NULL, NULL, NULL, 0, RETRO_DEVICE_MOUSE, 0, 0);
+   CHECK(!winraw_test_choices, "mouse query resolved a keyboard");
+   /* Identical low bytes in the three banks and the split Pause
+    * sequence must remain independent in the combined keymap. */
+   {
+      RAWKEYBOARD kb = {0};
+      kb.MakeCode = SC_NUMLOCK;
+      winraw_take(wr, RIM_TYPEKEYBOARD, NULL, &kb);
+      kb.Flags = RI_KEY_E0;
+      winraw_take(wr, RIM_TYPEKEYBOARD, NULL, &kb);
+      kb.Flags = RI_KEY_E1;
+      winraw_take(wr, RIM_TYPEKEYBOARD, NULL, &kb);
+      kb.MakeCode = 0x1d;
+      winraw_take(wr, RIM_TYPEKEYBOARD, NULL, &kb);
+      kb.MakeCode = SC_NUMLOCK;
+      kb.Flags = 0;
+      winraw_take(wr, RIM_TYPEKEYBOARD, NULL, &kb);
+      kb.Flags = RI_KEY_E0 | RI_KEY_BREAK;
+      winraw_take(wr, RIM_TYPEKEYBOARD, NULL, &kb);
+      CHECK(winraw_kb_own_pressed(wr->kb_keys, SC_NUMLOCK)
+            && !winraw_kb_own_pressed(wr->kb_keys, 0xe045)
+            && winraw_kb_own_pressed(wr->kb_keys, 0xe145)
+            && winraw_kb_own_pressed(wr->kb_keys, SC_PAUSE)
+            && !winraw_kb_own_pressed(wr->kb_keys, SC_LAST),
+            "combined keyboard mixed scan codes");
+      memset(wr->kb_keys, 0, sizeof(wr->kb_keys));
+      wr->kev_n = 0;
+   }
+   watched_queue = wr->kev;
+   for (i = 1; i <= 3; i++)
+   {
+      seen_n = queue_copies = 0;
+      wr->kev[0] = WINRAW_KEV_PACK(0x1e, true, RETROKMOD_SHIFT);
+      wr->kev[1] = WINRAW_KEV_PACK(0x1e, false, 0);
+      wr->kev[2] = WINRAW_KEV_PACK(0x30, true, 0);
+      wr->kev_n = i;
+      refill = wr;
+      winraw_kev_deliver(wr);
+      CHECK(seen_n == i && seen[0].down && seen[0].code == 0x1e
+            && seen[0].mod == RETROKMOD_SHIFT
+            && (i < 2 || (!seen[1].down && seen[1].code == 0x1e))
+            && (i < 3 || seen[2].code == 0x30), "batch of %u changed", i);
+      CHECK(i > 2 || !queue_copies, "copied a batch of %u", i);
+      winraw_kev_deliver(wr);
+      CHECK(seen_n == i + 2 && seen[i].code == 0x20 && seen[i + 1].code == 0x21,
+            "lost events queued by the callback");
+   }
+   seen_n = 0;
+   watched_queue = NULL;
    winraw_poll(wr);
    raw_window = wr->window;
    CHECK(raw_window && IsWindow(raw_window), "the first poll made no window");
@@ -469,14 +581,14 @@ int main(void)
 
       /* does raw input for an injected key arrive here at all? */
       key(0x1E, true);
-      for (spins = 0; spins < 100 && !wr->kb_keys[0x1E]; spins++)
+      for (spins = 0; spins < 100 && !winraw_kb_own_pressed(wr->kb_keys, 0x1E); spins++)
       {
          Sleep(5);
          winraw_poll(wr);
       }
-      raw_arrives = wr->kb_keys[0x1E] != 0;
+      raw_arrives = winraw_kb_own_pressed(wr->kb_keys, 0x1E) != 0;
       key(0x1E, false);
-      for (spins = 0; spins < 100 && wr->kb_keys[0x1E]; spins++)
+      for (spins = 0; spins < 100 && winraw_kb_own_pressed(wr->kb_keys, 0x1E); spins++)
       {
          Sleep(5);
          winraw_poll(wr);
@@ -496,7 +608,7 @@ int main(void)
          key(0x30, false);
          key(SC_LSHIFT, false);
          Sleep(150);
-         CHECK(seen_n == 0 && !wr->kb_keys[0x30], "something was taken before the poll");
+         CHECK(seen_n == 0 && !winraw_kb_own_pressed(wr->kb_keys, 0x30), "something was taken before the poll");
 
          winraw_poll(wr);
 
@@ -586,7 +698,7 @@ int main(void)
             Sleep(150);
             total0 = wr->drain_reads + wr->drain_empty;
             winraw_queue_read();
-            CHECK(wr->drained == 2 && wr->kb_keys[0x21] == 0 && seen_n == 0,
+            CHECK(wr->drained == 2 && winraw_kb_own_pressed(wr->kb_keys, 0x21) == 0 && seen_n == 0,
                   "the read made for the controller driver took %lu reports, delivered %u events",
                   wr->drained, seen_n);
             winraw_poll(wr);
@@ -682,36 +794,30 @@ int main(void)
 
    /* ---- a controller's report in a bulk read --------------------- */
    {
-      /* What the loop in winraw_drain() does with a record of this
-       * type, on a record made here: the payload it hands over is the
-       * report bytes and their size. */
-      union { RAWINPUT ri; BYTE bytes[64]; } rec;
-      RAWHID *hid;
-      memset(&rec, 0, sizeof(rec));
-      rec.ri.header.dwType = RIM_TYPEHID;
-      hid            = (RAWHID*)((BYTE*)&rec.ri.data + winraw_wow64_shift());
-      hid->dwSizeHid = 7;
-      hid->dwCount   = 2;
-      hid_taken      = 0;
-      winraw_joypad_take_hid(rec.ri.header.hDevice, hid->bRawData,
-            hid->dwSizeHid, hid->dwCount);
-      CHECK(hid_taken == 1 && hid_taken_size == 14, "a controller report of 2 x 7 bytes: %u, %lu",
-            hid_taken, (unsigned long)hid_taken_size);
+      test_shift    = winraw_wow64_shift();
+      hid_taken     = 0;
+      hid_following = 0;
+      test_bulk     = 1;
+      winraw_drain(NULL);
+      test_bulk     = 0;
+      CHECK(hid_taken == 3 && hid_taken_size == 14 && hid_following == 1,
+            "only the first record has a same-device successor: %u, %lu, %u",
+            hid_taken, (unsigned long)hid_taken_size, hid_following);
    }
 
    /* ---- modifiers ------------------------------------------------ */
    {
       published_mods = RETROKMOD_CTRL | RETROKMOD_NUMLOCK;
-      memset(wr->kb_keys, 0, SC_LAST);
+      memset(wr->kb_keys, 0, sizeof(wr->kb_keys));
       CHECK(winraw_held_mods(wr) == RETROKMOD_NUMLOCK,
             "nothing held: %#x", winraw_held_mods(wr));
-      wr->kb_keys[SC_RSHIFT] = 1;
-      wr->kb_keys[SC_RALT]   = 1;
-      wr->kb_keys[SC_LSUPER] = 1;
+      winraw_test_press(wr, SC_RSHIFT);
+      winraw_test_press(wr, SC_RALT);
+      winraw_test_press(wr, SC_LSUPER);
       CHECK(winraw_held_mods(wr) == (RETROKMOD_SHIFT | RETROKMOD_ALT
                | RETROKMOD_META | RETROKMOD_NUMLOCK),
             "right shift, right alt and a windows key held: %#x", winraw_held_mods(wr));
-      memset(wr->kb_keys, 0, SC_LAST);
+      memset(wr->kb_keys, 0, sizeof(wr->kb_keys));
       published_mods = 0;
       printf("   ok   modifiers: held keys from the key table, toggles from the published value\n");
    }
@@ -724,7 +830,7 @@ int main(void)
 
       retro_atomic_store_release_int(&winraw_focus_flag, 1);
       winraw_poll(wr);
-      wr->kb_keys[rarch_keysym_lut[RETROK_a]] = 1;
+      winraw_test_press(wr, rarch_keysym_lut[RETROK_a]);
       winraw_keys_down(wr, 0, &key, &bind, 1, &down);
       CHECK(down == 1, "a key held with the window focused is not down");
       /* the focus goes between polls: the frame goes by its poll's */
@@ -737,7 +843,7 @@ int main(void)
       down = 0;
       winraw_keys_down(wr, 0, &key, &bind, 1, &down);
       CHECK(down == 0, "the poll after the focus went still had it");
-      memset(wr->kb_keys, 0, SC_LAST);
+      memset(wr->kb_keys, 0, sizeof(wr->kb_keys));
       printf("   ok   focus: read once a poll, and the frame goes by it\n");
    }
 
@@ -754,7 +860,7 @@ int main(void)
       retro_atomic_store_release_int(&winraw_focus_flag, 0);
       stub_video_window = vt_window;
       winraw_poll(wr);
-      wr->kb_keys[rarch_keysym_lut[RETROK_a]] = 1;
+      winraw_test_press(wr, rarch_keysym_lut[RETROK_a]);
       winraw_keys_down(wr, 0, &key, &bind, 1, &down);
       CHECK(down == 1, "the main window in front, a stale unfocused flag kept the key");
       CHECK(!retro_atomic_load_acquire_int(&winraw_focus_flag),
@@ -766,7 +872,7 @@ int main(void)
       winraw_keys_down(wr, 0, &key, &bind, 1, &down);
       CHECK(down == 0, "a main window not in front was taken as focused");
       stub_video_window = NULL;
-      memset(wr->kb_keys, 0, SC_LAST);
+      memset(wr->kb_keys, 0, sizeof(wr->kb_keys));
       printf("   ok   focus: a stale unfocused flag with the main window in front\n");
    }
    else
@@ -784,19 +890,19 @@ int main(void)
       stub_video_window = raw_window;
       stub_screen_focus = true;
       winraw_poll(wr);
-      wr->kb_keys[rarch_keysym_lut[RETROK_a]] = 1;
+      winraw_test_press(wr, rarch_keysym_lut[RETROK_a]);
       winraw_keys_down(wr, 0, keys, binds, 2, &down);
       CHECK(down == 3, "a screen's own window in front: keys %#x, not 0x3", down);
       CHECK(!wr->focus, "a screen's own window in front took the mouse");
       /* and none of RetroArch's windows in front */
       stub_screen_focus = false;
       winraw_poll(wr);
-      wr->kb_keys[rarch_keysym_lut[RETROK_a]] = 1;
+      winraw_test_press(wr, rarch_keysym_lut[RETROK_a]);
       down = 0;
       winraw_keys_down(wr, 0, keys, binds, 2, &down);
       CHECK(down == 0, "no window of RetroArch's in front: keys %#x", down);
       stub_video_window = NULL;
-      memset(wr->kb_keys, 0, SC_LAST);
+      memset(wr->kb_keys, 0, sizeof(wr->kb_keys));
       printf("   ok   focus: keys with a screen's own window in front\n");
    }
 

@@ -68,6 +68,7 @@
 #include "../../../core_info.h"
 #include "../../../database_info.h"
 #include "../../../tasks/tasks_internal.h"
+#include "../../../tasks/task_database_cue.h"
 #include "../../../manual_content_scan.h"
 #include "../../../list_special.h"
 #include "../../../configuration.h"
@@ -329,6 +330,13 @@ struct smbc_dirent *retro_vfs_readdir_smb(smb_dir_handle *dh)
    return NULL;
 }
 
+int retro_vfs_dirent_stat_smb(smb_dir_handle *dh, int64_t *size,
+      int64_t *mtime)
+{
+   (void)dh; (void)size; (void)mtime;
+   return 0;
+}
+
 int retro_vfs_closedir_smb(smb_dir_handle *dh)
 {
    (void)dh;
@@ -400,51 +408,29 @@ enum smb_failure smb_url_failure(const char *url)
 }
 #endif
 
-/* dir_list_new_special lives in retroarch.c, which we cannot link
- * without dragging in the world.
- *
- * Returning NULL here meant the scan never enumerated its databases,
- * so it could not finish, and everything downstream of a completed
- * scan - notably the task teardown - went unexercised.  The scanner
- * only asks for DIR_LIST_DATABASES, which retroarch.c answers with a
- * plain "rdb" listing, so that much is worth providing. */
-struct string_list *dir_list_new_special(const char *input_dir,
-      enum dir_list_type type, const char *filter, bool show_hidden_files)
-{
-   (void)filter;
-
-   if (type == DIR_LIST_DATABASES)
-      return dir_list_new(input_dir, "rdb", false, show_hidden_files,
-            false, false);
-
-   return NULL;
-}
 
 /* Linked with --wrap: database listings in name order while db_order
  * is 1, in reverse while it is -1.  Set only between scans. */
 static int db_order;
 
-struct string_list *__real_dir_list_new(const char *dir, const char *ext,
-      bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive);
-struct string_list *__wrap_dir_list_new(const char *dir, const char *ext,
-      bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive)
+struct scan_paths *__real_scan_paths_list_dir(const char *dir, const char *ext,
+      bool include_hidden);
+struct scan_paths *__wrap_scan_paths_list_dir(const char *dir, const char *ext,
+      bool include_hidden)
 {
-   struct string_list *list = __real_dir_list_new(dir, ext, include_dirs,
-         include_hidden, include_compressed, recursive);
+   struct scan_paths *list = __real_scan_paths_list_dir(dir, ext, include_hidden);
    size_t              i;
 
    if (!list || !db_order || !ext || strcmp(ext, "rdb"))
       return list;
-   dir_list_sort(list, false);
+   scan_paths_sort(list);
    for (i = 0; db_order < 0 && i < list->size / 2; i++)
    {
-      struct string_list_elem e;
+      struct scan_path_row e;
 
-      e                               = list->elems[i];
-      list->elems[i]                  = list->elems[list->size - 1 - i];
-      list->elems[list->size - 1 - i] = e;
+      e                               = list->rows[i];
+      list->rows[i]                  = list->rows[list->size - 1 - i];
+      list->rows[list->size - 1 - i] = e;
    }
    return list;
 }
@@ -456,26 +442,25 @@ static bool               content_sorted;
 static const char *const *share_paths;
 static size_t             share_count;
 
-database_info_handle_t *__real_database_info_dir_init_from_list(
-      enum database_type type, struct string_list *list);
-database_info_handle_t *__wrap_database_info_dir_init_from_list(
-      enum database_type type, struct string_list *list)
+static int test_path_compare(const void *a, const void *b)
 {
-   database_info_handle_t *db;
+   return dir_list_compare_paths(((const struct scan_path_row*)a)->path,
+         ((const struct scan_path_row*)b)->path, false);
+}
+
+void __real_manual_content_scan_sort_disc_first(struct scan_paths *list);
+void __wrap_manual_content_scan_sort_disc_first(struct scan_paths *list)
+{
    size_t                  i;
 
    for (i = 0; share_paths && list && i < share_count; i++)
    {
-      union string_list_elem_attr attr;
-
-      attr.i = 0;
-      string_list_append(list, share_paths[i], attr);
+      scan_paths_append(list, share_paths[i], 0);
    }
-   db = __real_database_info_dir_init_from_list(type, list);
+   __real_manual_content_scan_sort_disc_first(list);
 
-   if (db && content_sorted)
-      dir_list_sort(list, false);
-   return db;
+   if (content_sorted)
+      qsort(list->rows, list->size, sizeof(*list->rows), test_path_compare);
 }
 
 static int failures = 0;
@@ -808,14 +793,8 @@ static int                look_files;
 static retro_atomic_int_t look_hits;
 static retro_atomic_int_t look_late;
 
-database_info_list_t *__real_database_info_list_new_crc(
-      database_info_crc_index_t *idx, const char *rdb_path,
-      uint32_t crc, uint32_t archive_crc, unsigned fields);
-database_info_list_t *__wrap_database_info_list_new_crc(
-      database_info_crc_index_t *idx, const char *rdb_path,
-      uint32_t crc, uint32_t archive_crc, unsigned fields)
+static void watch_crc_lookup(uint32_t crc)
 {
-   database_info_list_t *list;
    unsigned              k;
 
    for (k = 0; k < look_n; k++)
@@ -842,6 +821,34 @@ database_info_list_t *__wrap_database_info_list_new_crc(
          look_end[k] = retro_atomic_load_acquire_int(n);
          break;
       }
+}
+
+bool __real_database_info_list_lookup_crc(database_info_list_t *list,
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields);
+bool __wrap_database_info_list_lookup_crc(database_info_list_t *list,
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields)
+{
+   bool ok;
+   watch_crc_lookup(crc);
+   ok = __real_database_info_list_lookup_crc(list, idx, rdb_path, crc,
+         archive_crc, fields);
+   if (   step_watch && rdb_path && strstr(rdb_path, step_watch)
+       && ok && list->count)
+      step_count(&step_reads);
+   return ok;
+}
+
+database_info_list_t *__real_database_info_list_new_crc(
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields);
+database_info_list_t *__wrap_database_info_list_new_crc(
+      database_info_crc_index_t *idx, const char *rdb_path,
+      uint32_t crc, uint32_t archive_crc, unsigned fields)
+{
+   database_info_list_t *list;
+   watch_crc_lookup(crc);
    list = __real_database_info_list_new_crc(idx, rdb_path, crc,
          archive_crc, fields);
    if (   step_watch && rdb_path && strstr(rdb_path, step_watch)
@@ -1153,6 +1160,7 @@ static retro_atomic_int_t pushes_ok;
 /* The chain's untitled steps: the prep_cancel_at'th pushed (from 1) is
  * cancelled once its playlist-folder walk or playlist load begins.
  * Set only between runs. */
+static retro_atomic_int_t prep_refuse_in;
 static unsigned      prep_cancel_at;
 static unsigned      prep_pushes;
 static retro_task_t *prep_cancel_task;
@@ -1184,6 +1192,9 @@ bool __wrap_task_queue_push(retro_task_t *task)
 #endif
    if (!(task_get_flags(task) & RETRO_TASK_FLG_PARALLEL))
    {
+      if (!task->title && retro_atomic_load_acquire_int(&prep_refuse_in) > 0
+            && retro_atomic_fetch_add_int(&prep_refuse_in, -1) == 1)
+         return false;
       if (task->title)
          strlcpy(pushed_title, task->title, sizeof(pushed_title));
       if (   prep_cancel_at && !task->title
@@ -2088,7 +2099,8 @@ static int write_rar5_entries(const char *path, const zip_entry_t *e,
       q += rar5_vint(b + q, 2);                /* a file */
       q += rar5_vint(b + q, 2);                /* data follows */
       q += rar5_vint(b + q, e[i].len);
-      q += rar5_vint(b + q, e[i].crc ? 4 : 0); /* a CRC field */
+      /* A NULL payload denotes a directory, otherwise bit 2 signals CRC. */
+      q += rar5_vint(b + q, !e[i].data ? 1 : (e[i].crc ? 4 : 0));
       q += rar5_vint(b + q, e[i].len);         /* unpacked */
       q += rar5_vint(b + q, 0);                /* attributes */
       if (e[i].crc)
@@ -2096,13 +2108,14 @@ static int write_rar5_entries(const char *path, const zip_entry_t *e,
          PUT32(b + q, e[i].crc);
          q += 4;
       }
-      q += rar5_vint(b + q, 0);                /* stored */
+      q += rar5_vint(b + q, e[i].method << 7); /* compression method */
       q += rar5_vint(b + q, 0);                /* host */
       q += rar5_vint(b + q, nlen);
       memcpy(b + q, e[i].name, nlen);
       q += nlen;
       rar5_head(f, b, q);
-      fwrite(e[i].data, 1, e[i].len, f);
+      if (e[i].data)
+         fwrite(e[i].data, 1, e[i].len, f);
    }
    rar5_head(f, end_head, sizeof(end_head));
    if (fflush(f) != 0 || ferror(f))
@@ -2161,7 +2174,7 @@ static void msgq_push(retro_task_t *task, const char *msg,
 
 /* While set, run_scan() pushes a group scan of these playlists, its
  * --scan lines labelled group_label, in place of a scan of its dir. */
-static const struct string_list *group_names;
+static const struct scan_paths *group_names;
 static const char               *group_label;
 
 /* Returns false if the scan could not be started; otherwise waits for
@@ -2937,7 +2950,7 @@ static int write_pkg(const char *path, const char *title_id, uint32_t type,
 static void vita_lane(const char *root, const char *pl_dir,
       const char *db_dir)
 {
-   db_rec_t  recs[8];
+   db_rec_t  recs[12];
    uint32_t  crc  = 0;
    uint32_t  size = 0;
    char     *v_db = (char*)malloc(512);
@@ -3002,6 +3015,40 @@ static void vita_lane(const char *root, const char *pl_dir,
    sprintf(p, "%s/84_dlc.pkg", v_in);
    if (!write_pkg(p, "PCSE00303", 0x16, &recs[4].crc, &recs[4].size))
    { check(0, "fixture", "could not write package"); goto end; }
+   {
+      uint8_t out[0x100] = {0};
+      unsigned i;
+      recs[8].name   = "PS3 Game";
+      recs[8].serial = "NPUB12345";
+      recs[9].name   = "PS4 Game";
+      recs[9].serial = "CUSA12345";
+      recs[10].name  = "PS4 Patch";
+      recs[11].name  = "PS4 Costume";
+      memcpy(out, "\177PKG", 4);
+      out[7] = 1;
+      xbox_put_be32(out + 8, 0xC0);
+      xbox_put_be32(out + 12, 1);
+      memcpy(out + 0x30, "UP0000-NPUB12345_00-TESTTESTTEST0000", 36);
+      xbox_put_be32(out + 0xC0, 2);
+      xbox_put_be32(out + 0xC4, 4);
+      xbox_put_be32(out + 0xC8, 5);
+      sprintf(p, "%s/88_ps3.pkg", v_in);
+      check(write_bytes(p, out, sizeof(out)), "PS3 fixture", p);
+      memset(out, 0, sizeof(out));
+      memcpy(out, "\177CNT", 4);
+      memcpy(out + 0x40, "UP0000-CUSA12345_00-TESTTESTTEST0000", 36);
+      for (i = 9; i <= 11; i++)
+      {
+         xbox_put_be32(out + 0x74, i == 11 ? 0x1B : 0x1A);
+         xbox_put_be32(out + 0x78, i == 10 ? 0x00100000 : 0);
+         sprintf(p, "%s/%u_ps4.pkg", v_in, 80 + i);
+         check(write_bytes(p, out, sizeof(out)), "PS4 fixture", p);
+         if (i > 9)
+            recs[i].crc = encoding_crc32(0, out, sizeof(out));
+      }
+      for (i = 8; i <= 11; i++)
+         recs[i].size = sizeof(out);
+   }
    sprintf(p, "%s/Test Vita.rdb", v_db);
    if (!write_db_set(p, recs, ARRAY_SIZE(recs)))
    { check(0, "fixture", "could not write database"); goto end; }
@@ -3039,6 +3086,13 @@ static void vita_lane(const char *root, const char *pl_dir,
    check(   file_contains(p, "84_dlc.pkg")
          && file_contains(p, "Costume The Pack"),
          "PKG of add-on content matches as itself", "84_dlc.pkg");
+   check(file_contains(p, "88_ps3.pkg") && file_contains(p, "NPUB12345|serial"),
+         "PS3 game matches by title ID", p);
+   check(file_contains(p, "89_ps4.pkg") && file_contains(p, "CUSA12345|serial"),
+         "PS4 game matches by title ID", p);
+   check(file_contains(p, "90_ps4.pkg") && file_contains(p, "PS4 Patch")
+         && file_contains(p, "91_ps4.pkg") && file_contains(p, "PS4 Costume"),
+         "PS4 patch and DLC match by their own CRC", p);
    check(   file_contains(p, "85_wrapped.vpk")
          && file_contains(p, "Wrapped Sfo The Game")
          && !file_contains(p, "PCSE-00305|serial"),
@@ -3663,14 +3717,14 @@ static void check_result(const char *what, unsigned added,
 static void delete_playlists(const char *dir)
 {
    size_t              i;
-   struct string_list *l = dir_list_new(dir, "lpl", false, false, false,
+   struct dir_listing *l = dir_paths_new(dir, "lpl", false, false, false,
          false);
 
    if (!l)
       return;
    for (i = 0; i < l->size; i++)
-      filestream_delete(l->elems[i].data);
-   string_list_free(l);
+      filestream_delete(l->entries[i].name);
+   dir_listing_free(l);
 }
 
 /* A file whose extension a core runs, but whose cores claim no
@@ -4952,7 +5006,7 @@ static void order_lane(const char *root, const char *pl_dir,
    static const char *const late_names[2] =
       { "Late In One", "Late In Two" };
    char                db[512], dir[512], p[1024], what[64], detail[64];
-   struct string_list *dbs;
+   struct dir_listing *dbs;
    db_rec_t            recs[2];
    unsigned            i, second, first = 0;
    retro_time_t        took = 0;
@@ -4970,16 +5024,16 @@ static void order_lane(const char *root, const char *pl_dir,
       if (!write_db(p, late_names[i], ORDER_LATE_CRC, ORDER_LATE_SIZE))
       { check(0, "fixture", "could not write database"); return; }
    }
-   if (   !(dbs = dir_list_new(db, "rdb", false, false, false, false))
+   if (   !(dbs = dir_paths_new(db, "rdb", false, false, false, false))
        || dbs->size != 2)
    {
       if (dbs)
-         string_list_free(dbs);
+         dir_listing_free(dbs);
       check(0, "fixture", "could not list the order databases");
       return;
    }
-   second = strstr(dbs->elems[1].data, db_names[1]) ? 1 : 0;
-   string_list_free(dbs);
+   second = strstr(dbs->entries[1].name, db_names[1]) ? 1 : 0;
+   dir_listing_free(dbs);
    memset(recs, 0, sizeof(recs));
    recs[0].name   = "First In Second";
    recs[0].serial = NULL;
@@ -6202,7 +6256,8 @@ static void tz_reader_lane(const char *root)
       for (j = 0; j < 2; j++)
       {
          zip_comment = j ? NULL : TZ_COMMENT;
-         sprintf(p, "%s/tzr%u.zip", dir[j], k);
+         fill_pathname_join_special(p, dir[j], "tzr", sizeof(p));
+         snprintf(p + strlen(p), sizeof(p) - strlen(p), "%u.zip", k);
          if (!write_zip_entries(p, e, 2))
             goto fixture;
       }
@@ -6529,7 +6584,7 @@ static void crc0_lane(const char *root, const char *pl_dir, bool threaded)
    char           db[512], dir[512], p[1024], lpl[1024];
    char           what[80], detail[64];
    db_rec_t       rec;
-   zip_entry_t    e[2];
+   zip_entry_t    e[4];
    int            stored;
    bool           started;
    unsigned       j;
@@ -6585,6 +6640,104 @@ static void crc0_lane(const char *root, const char *pl_dir, bool threaded)
    sprintf(what, "every CRC stored, nothing hit: not expanded %s", q);
    sprintf(detail, "%d member lookups", stored);
    check(started && stored == 0, what, detail);
+
+   /* A real zero CRC cannot match. A second database must not
+    * cause another lookup of the same expanded member. */
+   fill_forced(d[0], MF_MEMBER_LEN, 161, 0);
+   e[0].data = d[0];
+   e[0].crc  = 0;
+   e[1].data = d[1];
+   e[1].crc  = 0;
+   sprintf(p, "%s/c0_nocrc.rar", dir);
+   if (!write_rar5_entries(p, e, 2))
+      goto fixture;
+   sprintf(p, "%s/Test Arc Gate.rdb", db);
+   if (!write_db(p, "Other", crc[0], MF_MEMBER_LEN))
+      goto fixture;
+   filestream_delete(lpl);
+   retro_atomic_store_release_int(&stored_reads, 0);
+   stored_name = "c0_nocrc.rar#a.ct";
+   started     = run_scan(dir) && scan_completed;
+   stored_name = NULL;
+   stored      = retro_atomic_load_acquire_int(&stored_reads);
+   sprintf(what, "zero CRC: one member lookup across databases %s", q);
+   sprintf(detail, "%d member lookups", stored);
+   check(started && stored == 1 && file_contains(lpl, "c0_nocrc.rar#b.ct"),
+         what, detail);
+
+   /* A later a.ct would match, but a named read always takes the
+    * first one. Only b.ct needs a read to get its missing CRC. */
+   e[0].data = d[2];
+   e[0].crc  = crc[2];
+   e[2]      = e[1];
+   e[2].name = "a.ct";
+   sprintf(p, "%s/c0_nocrc.rar", dir);
+   if (!write_rar5_entries(p, e, 3))
+      goto fixture;
+   filestream_delete(lpl);
+   retro_atomic_store_release_int(&stored_reads, 0);
+   stored_name = "c0_nocrc.rar#";
+   started     = run_scan(dir) && scan_completed;
+   stored_name = NULL;
+   stored      = retro_atomic_load_acquire_int(&stored_reads);
+   sprintf(what, "expanded RAR: first name wins, only missing CRC read %s", q);
+   sprintf(detail, "%d member lookups", stored);
+   check(started && stored == 1 && file_contains(lpl, "c0_nocrc.rar#b.ct")
+         && !file_contains(lpl, "c0_nocrc.rar#a.ct"), what, detail);
+
+   /* An explicit folder must not force fresh reads of stored CRCs. */
+   e[3] = e[2];
+   e[2] = e[1];
+   memset(&e[1], 0, sizeof(e[1]));
+   e[1].name = "folder";
+   if (!write_rar5_entries(p, e, 4))
+      goto fixture;
+   filestream_delete(lpl);
+   retro_atomic_store_release_int(&stored_reads, 0);
+   stored_name = "c0_nocrc.rar#";
+   started     = run_scan(dir) && scan_completed;
+   stored_name = NULL;
+   stored      = retro_atomic_load_acquire_int(&stored_reads);
+   sprintf(what, "expanded RAR with folder: only missing CRC read %s", q);
+   sprintf(detail, "%d member lookups", stored);
+   check(started && stored == 1 && file_contains(lpl, "c0_nocrc.rar#b.ct")
+         && !file_contains(lpl, "c0_nocrc.rar#a.ct"), what, detail);
+
+   /* Method 7 is unsupported. Its stored CRC would otherwise match. */
+   e[1]        = e[2];
+   e[1].name   = "skip.ct";
+   e[1].crc    = crc[1];
+   e[1].method = 7;
+   if (!write_rar5_entries(p, e, 4))
+      goto fixture;
+   filestream_delete(lpl);
+   retro_atomic_store_release_int(&stored_reads, 0);
+   stored_name = "c0_nocrc.rar#";
+   started     = run_scan(dir) && scan_completed;
+   stored_name = NULL;
+   stored      = retro_atomic_load_acquire_int(&stored_reads);
+   sprintf(what, "expanded RAR with unsupported file: only missing CRC read %s", q);
+   sprintf(detail, "%d member lookups", stored);
+   check(started && stored == 1 && file_contains(lpl, "c0_nocrc.rar#b.ct")
+         && !file_contains(lpl, "c0_nocrc.rar#a.ct")
+         && !file_contains(lpl, "c0_nocrc.rar#skip.ct"), what, detail);
+
+   /* A slash-terminated file is listed without an extension filter.
+    * It must not force a lookup for either occurrence of a.ct. */
+   e[1]      = e[0];
+   e[1].name = "folder/";
+   if (!write_rar5_entries(p, e, 4))
+      goto fixture;
+   filestream_delete(lpl);
+   retro_atomic_store_release_int(&stored_reads, 0);
+   stored_name = "c0_nocrc.rar#a.ct";
+   started     = run_scan(dir) && scan_completed;
+   stored_name = NULL;
+   stored      = retro_atomic_load_acquire_int(&stored_reads);
+   sprintf(what, "expanded RAR with slash name: stored CRC reused %s", q);
+   sprintf(detail, "%d member lookups", stored);
+   check(started && stored == 0 && file_contains(lpl, "c0_nocrc.rar#b.ct")
+         && !file_contains(lpl, "c0_nocrc.rar#a.ct"), what, detail);
    return;
 
 fixture:
@@ -6643,7 +6796,8 @@ static void folder_first_lane(const char *root, const char *pl_dir,
       goto fixture;
    for (j = 0; j < 2; j++)
    {
-      sprintf(p, "%s/Test Cart Gate.rdb", db[j]);
+      fill_pathname_join_special(p, db[j], "Test Cart Gate.rdb",
+            sizeof(p));
       if (!write_db_set(p, &cart, 1))
          goto fixture;
    }
@@ -10396,7 +10550,7 @@ static void first_match_whole_lane(const char *root, const char *pl_dir,
    char                db[512], dir[512], p[1024], lpl[1024], what[64];
    db_rec_t            recs[2];
    zip_entry_t         e;
-   struct string_list *dbs;
+   struct dir_listing *dbs;
    unsigned            i, second;
    bool                started;
    const char         *q = threaded ? "(threaded)" : "(regular)";
@@ -10412,15 +10566,15 @@ static void first_match_whole_lane(const char *root, const char *pl_dir,
       if (!write_db(p, "FM Other", 0x0BF200FFu, 64))
          goto fixture;
    }
-   if (   !(dbs = dir_list_new(db, "rdb", false, false, false, false))
+   if (   !(dbs = dir_paths_new(db, "rdb", false, false, false, false))
        || dbs->size != 2)
    {
       if (dbs)
-         string_list_free(dbs);
+         dir_listing_free(dbs);
       goto fixture;
    }
-   second = strstr(dbs->elems[1].data, db_names[1]) ? 1 : 0;
-   string_list_free(dbs);
+   second = strstr(dbs->entries[1].name, db_names[1]) ? 1 : 0;
+   dir_listing_free(dbs);
 
    for (i = 0; i < 2; i++)
    {
@@ -10952,7 +11106,7 @@ static const char *ovr_pl;
  * lands in ovr_cfg, and ovr_cfg_ok says whether it could be built. */
 static enum manual_content_scan_override_status ovr_run(
       const manual_content_scan_overrides_t *ov,
-      const struct string_list *rdb, unsigned *count)
+      const struct scan_paths *rdb, unsigned *count)
 {
    enum manual_content_scan_override_status st;
 
@@ -11054,8 +11208,7 @@ static void reset_lane(const char *root, const char *pl_dir)
 static void overrides_lane(const char *root, const char *pl_dir)
 {
    manual_content_scan_overrides_t *ov  = NULL;
-   struct string_list              *rdb = string_list_new();
-   union string_list_elem_attr      attr;
+   struct scan_paths               *rdb = scan_paths_new();
    char     dir[512], dat[1024], txt[1024], empty[1024], missing[1024];
    char     p[1024];
    unsigned count = 0;
@@ -11068,9 +11221,8 @@ static void overrides_lane(const char *root, const char *pl_dir)
       check(0, "overrides lane", "out of memory");
       goto end;
    }
-   attr.i = 0;
-   string_list_append(rdb, "/db/Test Alpha.rdb", attr);
-   string_list_append(rdb, "/db/Test Beta.rdb",  attr);
+   scan_paths_append(rdb, "/db/Test Alpha.rdb", 0);
+   scan_paths_append(rdb, "/db/Test Beta.rdb",  0);
 
    sprintf(dir,     "%s/scan_ovr",             root);
    sprintf(dat,     "%s/scan_ovr/ovr.dat",     root);
@@ -11338,7 +11490,7 @@ fixture:
 end:
    manual_content_scan_overrides_free(ov);
    manual_content_scan_reset_settings();
-   string_list_free(rdb);
+   scan_paths_free(rdb);
    free(ovr_cfg);
    ovr_cfg = NULL;
 }
@@ -12112,12 +12264,12 @@ int __wrap_retro_vfs_stat_64_impl(const char *path, int64_t *size)
 static retro_atomic_int_t lpl_walk_fail;
 static dir_list_iter_t   *lpl_fail_iter;
 
-dir_list_iter_t *__real_dir_list_iter_new(const char *dir, const char *ext,
-      bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive, struct string_list *list);
-dir_list_iter_t *__wrap_dir_list_iter_new(const char *dir, const char *ext,
-      bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive, struct string_list *list)
+dir_list_iter_t *__real_scan_paths_walk(const char *dir, const char *ext,
+      bool include_hidden, bool include_compressed,
+      bool recursive, struct scan_paths *list);
+dir_list_iter_t *__wrap_scan_paths_walk(const char *dir, const char *ext,
+      bool include_hidden, bool include_compressed,
+      bool recursive, struct scan_paths *list)
 {
    dir_list_iter_t *iter;
    if (ext && !strcmp(ext, "rdb"))
@@ -12127,7 +12279,7 @@ dir_list_iter_t *__wrap_dir_list_iter_new(const char *dir, const char *ext,
       refresh_began_one(REFRESH_LPL);
       prep_cancel_begun();
    }
-   iter = __real_dir_list_iter_new(dir, ext, include_dirs, include_hidden,
+   iter = __real_scan_paths_walk(dir, ext, include_hidden,
          include_compressed, recursive, list);
    if (   ext && !strcmp(ext, "lpl")
        && retro_atomic_load_acquire_int(&lpl_walk_fail))
@@ -12166,17 +12318,25 @@ playlist_parse_t *__wrap_playlist_parse_begin_header(
    return __real_playlist_parse_begin_header(config);
 }
 
-/* Linked with --wrap: the task_init() this counts down to fails, as
- * out of memory. */
+/* Fail the selected task allocation, including tasks with embedded state. */
 static retro_atomic_int_t task_init_fail_in;
+
+static bool fail_task_allocation(void)
+{
+   return retro_atomic_load_acquire_int(&task_init_fail_in) > 0
+         && retro_atomic_fetch_add_int(&task_init_fail_in, -1) == 1;
+}
 
 retro_task_t *__real_task_init(void);
 retro_task_t *__wrap_task_init(void)
 {
-   if (   retro_atomic_load_acquire_int(&task_init_fail_in) > 0
-       && retro_atomic_fetch_add_int(&task_init_fail_in, -1) == 1)
-      return NULL;
-   return __real_task_init();
+   return fail_task_allocation() ? NULL : __real_task_init();
+}
+
+retro_task_t *__real_task_init_with_state(size_t size);
+retro_task_t *__wrap_task_init_with_state(size_t size)
+{
+   return fail_task_allocation() ? NULL : __real_task_init_with_state(size);
 }
 
 /* Writes @lpl with one entry, @entry, and unless @dir is NULL a scan
@@ -12247,13 +12407,13 @@ static bool listed_as(const char *dir, const char *name, char *detail,
 {
    size_t              i;
    bool                found = false;
-   struct string_list *l     = dir_list_new(dir, "lpl", false, false,
+   struct dir_listing *l     = dir_paths_new(dir, "lpl", false, false,
          false, false);
 
    *detail = '\0';
    for (i = 0; l && i < l->size; i++)
    {
-      const char *base = path_basename(l->elems[i].data);
+      const char *base = path_basename(l->entries[i].name);
 
       if (i)
          strlcat(detail, " ", size);
@@ -12261,7 +12421,7 @@ static bool listed_as(const char *dir, const char *name, char *detail,
       if (string_is_equal(base, name))
          found = true;
    }
-   string_list_free(l);
+   dir_listing_free(l);
    return found;
 }
 
@@ -12303,7 +12463,7 @@ static void smb_reason_lane(const char *root, bool threaded)
    const char         *q   = threaded ? "(threaded)" : "(regular)";
    char                out[512], err[512], log[512], pl[512], local[512];
    char                line[512], menu[512], what[96], detail[64];
-   struct string_list *l;
+   struct dir_listing *l;
    size_t              i;
    bool                captured, pushed, off_main = false;
    char               *saved_pl = strdup(
@@ -12420,10 +12580,10 @@ static void smb_reason_lane(const char *root, bool threaded)
          check(captured && file_contains(log, want), what, want);
       }
    }
-   l = dir_list_new(pl, "lpl", false, false, false, false);
+   l = dir_paths_new(pl, "lpl", false, false, false, false);
    sprintf(what, "smb %s: no playlist written", q);
    check(l && !l->size, what, pl);
-   string_list_free(l);
+   dir_listing_free(l);
 
    retro_atomic_store_release_int(&smb_stub_checks,   0);
    retro_atomic_store_release_int(&smb_stub_failures, 0);
@@ -12949,8 +13109,8 @@ static void refresh_lane(const char *root, const char *pl_dir,
    char                fresh[512], other[512], case_pl[512];
    char                dup_pl[512];
    char                out[1024], err[1024];
-   char                p[1024], stale[1024], want[1536], what[128];
-   char                detail[160];
+   char                p[1024], stale[1024], want[1600], what[128];
+   char                detail[2112];
    const char         *q = threaded ? "(threaded)" : "(regular)";
    task_dbscan_item_t *items;
    bool                ran, off_main = false;
@@ -13262,6 +13422,18 @@ static void refresh_lane(const char *root, const char *pl_dir,
    check(   ran && chain_saw(0, none_pl, TASK_DBSCAN_FAILED, -1)
          && chain_totals.failed == 1 && !chain_totals.ran
          && file_contains(err, "out of memory"), what, err);
+
+   /* Reject the listing after the database prep has started the chain. */
+   if (!(items = (task_dbscan_item_t*)calloc(1, sizeof(*items))))
+      goto fixture;
+   refresh_item(&items[0], TASK_DBSCAN_ITEM_REFRESH_ALL, NULL);
+   retro_atomic_store_release_int(&prep_refuse_in, 2);
+   ran = refresh_run(items, 1, out, err, true);
+   retro_atomic_store_release_int(&prep_refuse_in, 0);
+   sprintf(what, "refresh %s: queue refuses the listing", q);
+   check(ran && chain_saw(0, none_pl, TASK_DBSCAN_FAILED, -1)
+         && chain_totals.failed == 1 && !task_dbscan_chain_is_running(),
+         what, err);
 
    /* The listing fails part way. */
    if (!(items = (task_dbscan_item_t*)calloc(1, sizeof(*items))))
@@ -14009,8 +14181,7 @@ static void group_scan_lane(const char *root, const char *pl_dir,
    char              (*lpl)[1024] = (char(*)[1024])malloc(3 * sizeof(*lpl));
    char                what[128], detail[128];
    db_rec_t            rec;
-   union string_list_elem_attr attr;
-   struct string_list *group = string_list_new();
+   struct scan_paths *group = scan_paths_new();
    const char         *q     = threaded ? "(threaded)" : "(regular)";
    unsigned            k, qq, opens;
    int                 sorts;
@@ -14054,11 +14225,10 @@ static void group_scan_lane(const char *root, const char *pl_dir,
       if (!refresh_write(lpl[k], dir, NULL, p))
          goto fixture;
    }
-   attr.i = 0;
    if (   !write_content(keep, 0x6E0A00FFu, 1024)
        || !group
-       || !string_list_append(group, names[0], attr)
-       || !string_list_append(group, names[1], attr))
+       || !scan_paths_append(group, names[0], 0)
+       || !scan_paths_append(group, names[1], 0))
       goto fixture;
    sprintf(label, "%s (%s, %s)", dir, names[0], names[1]);
    use_db(db);
@@ -14259,7 +14429,7 @@ restore:
    strlcpy(config_get_ptr()->paths.directory_playlist, pl_dir,
          sizeof(config_get_ptr()->paths.directory_playlist));
 end:
-   string_list_free(group);
+   scan_paths_free(group);
    free(db);
    free(pl);
    free(dir);
@@ -14349,7 +14519,7 @@ static void refresh_group_lane(const char *root, const char *pl_dir,
    static char         dot_label[640];
    static char         out[1024], err[1024], lpl[4][1024], stale[4][1024];
    static char         p[1024], want[1536];
-   char                what[128], detail[192];
+   char                what[128], detail[1600];
    db_rec_t            rec;
    task_dbscan_item_t *items;
    const char         *q = threaded ? "(threaded)" : "(regular)";
@@ -14723,8 +14893,7 @@ static void unmatched_lines_run(const char *root, const char *db_dir,
    static char         dat[512], db[512], gdir[512], pl[512], label[640];
    static char         out[1024], err[1024], lpl[2][1024], p[1024];
    db_rec_t            rec;
-   union string_list_elem_attr attr;
-   struct string_list *group = string_list_new();
+   struct scan_paths *group = scan_paths_new();
    const char         *q     = threaded ? "(threaded)" : "(regular)";
    unsigned            k;
 
@@ -14798,10 +14967,9 @@ static void unmatched_lines_run(const char *root, const char *db_dir,
    sprintf(p, "%s/x.lutro", gdir);
    if (!write_content(p, 0x6E0C00FFu, 1024))
       goto fixture;
-   attr.i = 0;
    if (   !group
-       || !string_list_append(group, names[0], attr)
-       || !string_list_append(group, names[1], attr))
+       || !scan_paths_append(group, names[0], 0)
+       || !scan_paths_append(group, names[1], 0))
       goto fixture;
    sprintf(label, "%s (%s, %s)", gdir, names[0], names[1]);
    use_db(db);
@@ -14821,7 +14989,7 @@ fixture:
 restore:
    group_names = NULL;
    group_label = NULL;
-   string_list_free(group);
+   scan_paths_free(group);
    manual_content_scan_reset_settings();
    use_db(db_dir);
 }
@@ -14875,7 +15043,7 @@ static void smb_down_lane(const char *root, const char *pl_dir,
    static char         pl[512], live_pl[512], two_pl[512], mix_pl[512];
    static char         a[512], log[512];
    static char         out[1024], err[1024], p[1024], stale[1024];
-   static char         want[1536], detail[640];
+   static char         want[1536], detail[2112];
    char                what[128];
    const char         *q = threaded ? "(threaded)" : "(regular)";
    task_dbscan_item_t *items;
@@ -15100,11 +15268,74 @@ restore:
 }
 #endif
 
+static void check_serial_track_bounds(const char *path)
+{
+   uint8_t image[64] = {0};
+   char serial[64];
+   uint64_t file_size;
+   /* The track starts eight bytes into the file. The Wii magic is at
+    * byte 24 of the track and ends at byte 28. */
+   memcpy(image + 8, "RMCE01", 6);
+   memcpy(image + 32, "\x5d\x1c\x9e\xa3", 4);
+   if (!write_bytes(path, image, sizeof(image)))
+   {
+      check(0, "serial track fixture", path);
+      return;
+   }
+   check(intfstream_file_get_serial(path, 8, 28, serial, sizeof(serial), &file_size)
+         && !strcmp(serial, "RMCE01") && file_size == sizeof(image),
+         "serial probe reads relative to track start", NULL);
+   check(!intfstream_file_get_serial(path, 8, 27, serial, sizeof(serial), &file_size),
+         "serial probe stops at track end", "last magic byte belongs to the next track");
+}
+
+static void check_ps_serial_windows(const char *path)
+{
+   static const struct
+   {
+      unsigned offset;
+      const char *magic;
+      const char *id;
+      const char *expected;
+   } cases[] = {
+      {0x24f8, "Sony Computer ", "SLUS_123.45", "SLUS-12345"},
+      {0x8008, "PLAYSTATION", "SLPS_02.261", "SLPS-02261"},
+      {0x8008, "PSP GAME", "ULUS-12345", "ULUS-12345"}
+   };
+   static uint8_t image[40000];
+   uint64_t size;
+   char serial[64];
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+   {
+      memset(image, 0, sizeof(image));
+      memcpy(image + cases[i].offset, cases[i].magic, strlen(cases[i].magic));
+      memcpy(image + 3070, cases[i].id, strlen(cases[i].id));
+      check(write_bytes(path, image, sizeof(image))
+            && intfstream_file_get_serial(path, 0, sizeof(image), serial, sizeof(serial), &size)
+            && !strcmp(serial, cases[i].expected),
+            "serial split across two reads", cases[i].id);
+   }
+   memset(image, 0, sizeof(image));
+   memcpy(image + 0x24f8, "Sony Computer ", 14);
+   memcpy(image + 32, "SLUS_123.45", 11);
+   memcpy(image + 2000, "SYSTEM.CNF", 10);
+   memcpy(image + 6141, "cdrom:", 6);
+   memset(image + 6147, '\\', 3200);
+   memcpy(image + 9347, "psx.exe", 7);
+   check(write_bytes(path, image, sizeof(image))
+         && !intfstream_file_get_serial(path, 0, sizeof(image), serial, sizeof(serial), &size)
+         && !strcmp(serial, "PSX.EXE"),
+         "boot executable overrides an earlier serial across reads", NULL);
+}
+
 int main(int argc, char **argv)
 {
    const char *root = (argc > 1) ? argv[1] : "/tmp";
 #ifndef _WIN32
-   static char root_real[512];
+   /* Half a path: every folder below is root plus a short name, built
+    * into 512 bytes. */
+   static char root_real[256];
 #endif
    char db_dir[512], core_dir[512], info_dir[512];
    char in_dir[512], pl_dir[512], p[1024];
@@ -15130,6 +15361,11 @@ int main(int argc, char **argv)
    const uint32_t sz_g  = 3072;
 
    setvbuf(stdout, NULL, _IONBF, 0);
+   if (strlen(root) >= 256)
+   {
+      fprintf(stderr, "test folder path too long: %s\n", root);
+      return 1;
+   }
 #ifdef HAVE_THREADS
    main_tid = sthread_get_current_thread_id();
 #endif
@@ -15145,6 +15381,10 @@ int main(int argc, char **argv)
 #endif
 
    printf("scanner end-to-end test (dir: %s)\n\n", root);
+
+   sprintf(p, "%s/serial-bounds.bin", root);
+   check_serial_track_bounds(p);
+   check_ps_serial_windows(p);
 
    sprintf(db_dir,   "%s/scan_db",       root);
    sprintf(core_dir, "%s/scan_cores",    root);
@@ -16075,14 +16315,14 @@ int main(int argc, char **argv)
          { check(0, "fixture", "could not write image"); goto done; }
       }
       {
-         struct string_list *dbs = dir_list_new(first_db, "rdb", false,
+         struct dir_listing *dbs = dir_paths_new(first_db, "rdb", false,
                false, false, false);
          if (dbs && dbs->size
-               && !strcmp(path_basename(dbs->elems[0].data),
+               && !strcmp(path_basename(dbs->entries[0].name),
                   "Test 3DS.rdb"))
             printf("  note  first match: Test 3DS lists first, so this "
                   "lane cannot bite\n");
-         string_list_free(dbs);
+         dir_listing_free(dbs);
       }
 
       manual_content_scan_set_menu_scan_method(
@@ -16124,7 +16364,7 @@ int main(int argc, char **argv)
    }
 
    /* A strict scan hands every file to DATABASE_SCAN_ITERATE_NEXT.  32
-    * files fill string_list_new()'s initial capacity, so ASan catches a
+    * files fill the listing to a capacity boundary, so ASan catches a
     * read past the last entry. */
    {
       char pad_dir[512];

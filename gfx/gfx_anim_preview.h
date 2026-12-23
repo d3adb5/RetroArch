@@ -125,9 +125,13 @@ typedef struct gfx_anim_preview
    struct audio_mixer_voice *audio_voice; /* static-pool clock binding */
    size_t audio_serial;
    size_t audio_hi;
+   void *startup_audio;
+   size_t startup_prime_hi;
+   bool startup_audio_probed;
    size_t audio_tell;   /* the decoder's position at the last feed */
    int    audio_slot;
    bool   paused;               /* main-thread media transport state */
+   bool   silent;               /* background tile, no mixer voice */
    bool   playback_started;     /* playback sink ready, main thread */
    bool   clock_initialized;
    bool   clock_audio;
@@ -157,16 +161,19 @@ gfx_anim_preview_t *gfx_anim_preview_open(const char *path, int png_probe);
 
 /* GPU player only: may return a stream without CPU pixel output. Native
  * admission is deferred to the player; open does not construct a backend. */
+gfx_anim_preview_t *gfx_anim_preview_open_viewer(const char *path,
+      int png_probe, bool hardware, bool *audio_only);
 gfx_anim_preview_t *gfx_anim_preview_open_hw(const char *path, int png_probe);
 
-/* Cheap "does this file animate?" from its head alone, without opening
+/* Cheap "does this file animate?" from its headers, without opening
  * a session: 1 animated, 0 a still (or a type without an animation
- * decoder), -1 unreadable.  Reads 4 KiB of a PNG (acTL precedes the
- * first IDAT) and 32 bytes of a WebP (VP8X's animation flag); answers
+ * decoder), -1 unreadable.  Reads 4 KiB of a PNG then follows chunk
+ * headers if the verdict is still unknown and 32 bytes of a WebP (VP8X's animation flag); answers
  * 1 for WEBM and MP4 without reading.  Lets a still request take the
  * anim-first route - the animation's first frame IS the still - for
  * an animated file, instead of a whole-file still decode that the
  * animation then re-reads windowed. */
+enum image_type_enum gfx_anim_preview_path_type(const char *path);
 int gfx_anim_preview_probe(const char *path);
 
 /* Per tick, before decoding: keep the window straddling the decoder's
@@ -245,6 +252,7 @@ int gfx_anim_preview_seek_step(void *user, int64_t target_us,
 void gfx_anim_preview_seek_cancel(gfx_anim_preview_t *p);
 void gfx_anim_preview_seek_commit(gfx_anim_preview_t *p, int64_t position_us);
 
+void gfx_anim_preview_prime_audio(gfx_anim_preview_t *p);
 void gfx_anim_preview_audio_begin(gfx_anim_preview_t *p);
 bool gfx_anim_preview_audio_feed(gfx_anim_preview_t *p);
 void gfx_anim_preview_audio_stop(gfx_anim_preview_t *p);

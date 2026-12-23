@@ -390,7 +390,7 @@ typedef struct
    udev_input_touch_limits_t info_pressure;
 
    /*
-    * Allocated data block compatible with the following structure:
+    * Borrowed tail of staging, compatible with the following structure:
     * struct input_mt_request_layout {
     *     __u32 code;
     *     __s32 values[info_slots->range];
@@ -404,9 +404,6 @@ typedef struct
    /* Staging data for the slot states. Sized to [info_slots->range]. */
    udev_slot_state_t *staging;
    uint16_t staging_active;
-   /* Current data for the slot states. Sized to [info_slots->range]. */
-   udev_slot_state_t *current;
-   uint16_t current_active;
 
    /* Timestamp of when the last touch state update occurred */
    udev_touch_ts_t last_state_update;
@@ -542,6 +539,7 @@ typedef struct udev_input_device
     * (see input_keyboard_devices.h); kbdev.group is the listed
     * keyboard it belongs to, set by udev_input_list_keyboards(). */
    input_kbdev_t kbdev;
+   char kb_key[64];
    uint16_t vid;
    uint16_t pid;
    char devnode[NAME_MAX_LENGTH]; /* Device node path */
@@ -556,6 +554,8 @@ typedef struct udev_input
    struct udev *udev;
    struct udev_monitor *monitor;
    udev_input_device_t **devices;
+   udev_input_device_t *local_devices[8];
+   size_t device_capacity;
 
    /* Indices of keyboards in the devices array. Negative values are invalid. */
    int32_t keyboards[MAX_INPUT_DEVICES];
@@ -738,8 +738,6 @@ static udev_input_mouse_t *udev_get_mouse(
 
 static void udev_mouse_set_x(udev_input_mouse_t *mouse, int32_t x, bool abs)
 {
-   const video_viewport_t vp = udev_vp;
-
    if (abs)
    {
       VIDEO_POS_ADD(mouse->rel, x - mouse->x_abs, 0);
@@ -752,37 +750,34 @@ static void udev_mouse_set_x(udev_input_mouse_t *mouse, int32_t x, bool abs)
       {
          mouse->x_abs += x;
 
-         if (mouse->x_abs < VIDEO_POS_X(vp.pos))
-            mouse->x_abs = VIDEO_POS_X(vp.pos);
-         else if (mouse->x_abs >= (VIDEO_POS_X(vp.pos) + (int)VIDEO_SCALE_W(vp.full_dims)))
-            mouse->x_abs = VIDEO_POS_X(vp.pos) + VIDEO_SCALE_W(vp.full_dims) - 1;
+         if (mouse->x_abs < VIDEO_POS_X(udev_vp.pos))
+            mouse->x_abs = VIDEO_POS_X(udev_vp.pos);
+         else if (mouse->x_abs >= (VIDEO_POS_X(udev_vp.pos) + (int)VIDEO_SCALE_W(udev_vp.full_dims)))
+            mouse->x_abs = VIDEO_POS_X(udev_vp.pos) + VIDEO_SCALE_W(udev_vp.full_dims) - 1;
       }
    }
 }
 
 static int16_t udev_mouse_get_x(const udev_input_mouse_t *mouse)
 {
-   const video_viewport_t vp = udev_vp;
    double src_width;
    double x;
 
-   if (!udev_vp_ok)
+   if (!udev_vp_ok || !VIDEO_POS_X(mouse->rel))
       return 0;
 
    if (mouse->abs) /* mouse coords are absolute */
       src_width = mouse->x_max - mouse->x_min + 1;
    else
-      src_width = VIDEO_SCALE_W(vp.full_dims);
+      src_width = VIDEO_SCALE_W(udev_vp.full_dims);
 
-   x = (double)VIDEO_SCALE_W(vp.dims) / src_width * VIDEO_POS_X(mouse->rel);
+   x = (double)VIDEO_SCALE_W(udev_vp.dims) / src_width * VIDEO_POS_X(mouse->rel);
 
    return x + (x < 0 ? -0.5 : 0.5);
 }
 
 static void udev_mouse_set_y(udev_input_mouse_t *mouse, int32_t y, bool abs)
 {
-   const video_viewport_t vp = udev_vp;
-
    if (abs)
    {
       VIDEO_POS_ADD(mouse->rel, 0, y - mouse->y_abs);
@@ -795,29 +790,28 @@ static void udev_mouse_set_y(udev_input_mouse_t *mouse, int32_t y, bool abs)
       {
          mouse->y_abs += y;
 
-         if (mouse->y_abs < VIDEO_POS_Y(vp.pos))
-            mouse->y_abs = VIDEO_POS_Y(vp.pos);
-         else if (mouse->y_abs >= (VIDEO_POS_Y(vp.pos) + (int)VIDEO_SCALE_H(vp.full_dims)))
-            mouse->y_abs = VIDEO_POS_Y(vp.pos) + VIDEO_SCALE_H(vp.full_dims) - 1;
+         if (mouse->y_abs < VIDEO_POS_Y(udev_vp.pos))
+            mouse->y_abs = VIDEO_POS_Y(udev_vp.pos);
+         else if (mouse->y_abs >= (VIDEO_POS_Y(udev_vp.pos) + (int)VIDEO_SCALE_H(udev_vp.full_dims)))
+            mouse->y_abs = VIDEO_POS_Y(udev_vp.pos) + VIDEO_SCALE_H(udev_vp.full_dims) - 1;
       }
    }
 }
 
 static int16_t udev_mouse_get_y(const udev_input_mouse_t *mouse)
 {
-   const video_viewport_t vp = udev_vp;
    double src_height;
    double y;
 
-   if (!udev_vp_ok)
+   if (!udev_vp_ok || !VIDEO_POS_Y(mouse->rel))
       return 0;
 
    if (mouse->abs) /* mouse coords are absolute */
       src_height = mouse->y_max - mouse->y_min + 1;
    else
-      src_height = VIDEO_SCALE_H(vp.full_dims);
+      src_height = VIDEO_SCALE_H(udev_vp.full_dims);
 
-   y = (double)VIDEO_SCALE_H(vp.dims) / src_height * VIDEO_POS_Y(mouse->rel);
+   y = (double)VIDEO_SCALE_H(udev_vp.dims) / src_height * VIDEO_POS_Y(mouse->rel);
 
    return y + (y < 0 ? -0.5 : 0.5);
 }
@@ -825,7 +819,6 @@ static int16_t udev_mouse_get_y(const udev_input_mouse_t *mouse)
 static bool udev_mouse_get_pointer(const udev_input_mouse_t *mouse,
             bool screen, bool confined, uint32_t *ret_pos)
 {
-   struct video_viewport vp    = udev_vp;
    int16_t scaled_x;
    int16_t scaled_y;
    uint32_t res_pos               = 0;
@@ -839,8 +832,8 @@ static bool udev_mouse_get_pointer(const udev_input_mouse_t *mouse,
    {
       /* mouse coordinates are relative to the full screen; convert them
        * to be relative to the viewport */
-      scaled_x = VIDEO_SCALE_W(vp.full_dims)  * (mouse->x_abs - mouse->x_min) / (mouse->x_max - mouse->x_min + 1);
-      scaled_y = VIDEO_SCALE_H(vp.full_dims) * (mouse->y_abs - mouse->y_min) / (mouse->y_max - mouse->y_min + 1);
+      scaled_x = VIDEO_SCALE_W(udev_vp.full_dims)  * (mouse->x_abs - mouse->x_min) / (mouse->x_max - mouse->x_min + 1);
+      scaled_y = VIDEO_SCALE_H(udev_vp.full_dims) * (mouse->y_abs - mouse->y_min) / (mouse->y_max - mouse->y_min + 1);
    }
    else /* mouse coords are viewport relative */
    {
@@ -849,7 +842,7 @@ static bool udev_mouse_get_pointer(const udev_input_mouse_t *mouse,
    }
 
    /* held to the viewport's edge, or -0x8000 outside it */
-   if (!video_driver_translate_coord_viewport(&vp, scaled_x, scaled_y,
+   if (!video_driver_translate_coord_viewport(&udev_vp, scaled_x, scaled_y,
             &res_pos, &res_screen_pos, !confined))
       return false;
 
@@ -1305,18 +1298,6 @@ static void udev_dump_touch_device_slots(const char *indent, const udev_input_to
       RARCH_DBG("[udev] %s\tNOT ALLOCATED\n", indent);
    }
    RARCH_DBG("[udev] %s}\n", indent);
-
-   RARCH_DBG("[udev] %sCurrentSlots: {\n", indent);
-   if (touch->staging != NULL)
-   {
-      for (iii = 0; iii < touch->info_slots.range; ++iii)
-         udev_dump_touch_slot(indent, &touch->current[iii]);
-   }
-   else
-   {
-      RARCH_DBG("[udev] %s\tNOT ALLOCATED\n", indent);
-   }
-   RARCH_DBG("[udev] %s}\n", indent);
 }
 
 /**
@@ -1401,25 +1382,11 @@ static void udev_destroy_touch_dev(udev_input_device_t *dev)
 
    RARCH_DBG("[udev] Destroying touch device \"%s\"\n", dev->ident);
 
-   if (touch->request_data)
-   {
-       free(touch->request_data);
-       touch->request_data      = NULL;
-       touch->request_data_size = 0;
-   }
-
-   if (touch->staging)
-   {
-       free(touch->staging);
-       touch->staging = NULL;
-   }
-
-   if (touch->current)
-   {
-       free(touch->current);
-       touch->current = NULL;
-   }
-
+   free(touch->staging);
+   touch->staging           = NULL;
+   touch->request_data      = NULL;
+   touch->request_data_size = 0;
+   touch->is_touch_device   = false;
    touch->current_slot = UDEV_INPUT_TOUCH_SLOT_ID_NONE;
 }
 
@@ -1514,7 +1481,14 @@ static void udev_init_touch_dev(udev_input_device_t *dev)
       touch->info_slots.enabled = false;
    }
    else
+   {
+      /* staging_active counts slots in a uint16_t. Check before the
+       * signed range calculation and the allocation below. */
+      if (abs_info.maximum < abs_info.minimum ||
+            (int64_t)abs_info.maximum - abs_info.minimum >= UINT16_MAX)
+         return;
       udev_touch_set_limits_from(&abs_info, &touch->info_slots);
+   }
 
    touch->mt_slots = touch->info_slots.enabled
                   && touch->info_slots.range > 1;
@@ -1589,38 +1563,21 @@ static void udev_init_touch_dev(udev_input_device_t *dev)
    else
       udev_touch_set_limits_from(&abs_info, &touch->info_pressure);
 
-   /* Allocate the data blocks required for state tracking */
-   /* __u32 + __s32[num_slots] */
-   touch->request_data_size = sizeof(int32_t) + sizeof(uint32_t) * touch->info_slots.range;
-   touch->request_data      = calloc(1, touch->request_data_size);
-   if (!touch->request_data)
-   {
-      RARCH_ERR("[udev] Failed to allocate request_data for touch state tracking.\n");
-      udev_destroy_touch_dev(dev);
-      return;
-   }
-
-   touch->staging        = calloc(1, sizeof(*touch->staging) * touch->info_slots.range);
-   touch->staging_active = 0;
+   /* The ioctl borrows the aligned tail of the slot allocation.
+    * Both regions are live together during synchronization. */
+   touch->request_data_size = sizeof(uint32_t) * (1 + touch->info_slots.range);
+   touch->staging = (udev_slot_state_t*)calloc(1,
+         sizeof(*touch->staging) * touch->info_slots.range + touch->request_data_size);
    if (!touch->staging)
    {
-      RARCH_ERR("[udev] Failed to allocate staging for touch state tracking.\n");
+      RARCH_ERR("[udev] Failed to allocate touch state.\n");
       udev_destroy_touch_dev(dev);
       return;
    }
-   touch->current        = calloc(1, sizeof(*touch->current) * touch->info_slots.range);
-   touch->current_active = 0;
-   if (!touch->current)
-   {
-      RARCH_ERR("[udev] Failed to allocate current for touch state tracking.\n");
-      udev_destroy_touch_dev(dev);
-      return;
-   }
+   touch->request_data = (uint8_t*)(touch->staging + touch->info_slots.range);
+   touch->staging_active = 0;
    for (iii = 0; iii < touch->info_slots.range; ++iii)
-   {
       touch->staging[iii].tracking_id = UDEV_INPUT_TOUCH_TRACKING_ID_NONE;
-      touch->current[iii].tracking_id = UDEV_INPUT_TOUCH_TRACKING_ID_NONE;
-   }
 
    /* Initialize touch device; the kernel starts on slot 0 and does
     * not announce it */
@@ -2290,13 +2247,9 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
    int32_t last_mouse_pos_x;
    int32_t last_mouse_pos_y;
    enum udev_input_touch_dir tp_diff_dir;
-   video_viewport_t vp;
    udev_touch_ts_t now;
    udev_slot_state_t *slot_curr;
-   udev_slot_state_t *slot_prev;
 
-   /* Main panel information for coordinate translation: the poll's */
-   vp = udev_vp;
    /* Get current time for measurements */
    udev_touch_ts_now(&now);
 
@@ -2305,16 +2258,11 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
    for (iii = 0; iii < touch->info_slots.range; ++iii)
    {
       slot_curr = &touch->staging[iii];
-      slot_prev = &touch->current[iii];
-
-      /* TODO - Unused for now */
-      UDEV_INPUT_TOUCH_UNUSED(slot_prev);
 
       switch (slot_curr->change)
       {
          case UDEV_TOUCH_CHANGE_NONE:
-            /* No operation */
-            break;
+            continue;
          case UDEV_TOUCH_CHANGE_DOWN:
             /* Tracking started -> touchdown */
             touch->staging_active++;
@@ -2333,7 +2281,7 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
                /* Use position of the primary touch point */
                touch->pointer_pos = slot_curr->pos;
                udev_translate_touch_pos(
-                  touch, &vp,
+                  touch, &udev_vp,
                   VIDEO_POS_X(touch->pointer_pos), VIDEO_POS_Y(touch->pointer_pos),
                   &touch->pointer_ma_pos, &touch->pointer_ma_rel,
                   &touch->pointer_scr_pos, &touch->pointer_vp_pos
@@ -2495,7 +2443,7 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
                touch->pointer_ma_rel = 0;
 
                udev_translate_touch_pos(
-                  touch, &vp,
+                  touch, &udev_vp,
                   VIDEO_POS_X(touch->pointer_pos), VIDEO_POS_Y(touch->pointer_pos),
                   &touch->pointer_ma_pos, &touch->pointer_ma_rel,
                   &touch->pointer_scr_pos, &touch->pointer_vp_pos
@@ -2521,13 +2469,13 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
                   touch->touchpad_pos_x   += VIDEO_POS_X(touch->pointer_ma_rel) * touch->touchpad_sensitivity;
                   if (touch->touchpad_pos_x < 0.0f)
                      touch->touchpad_pos_x = 0.0f;
-                  else if (touch->touchpad_pos_x > VIDEO_SCALE_W(vp.full_dims))
-                     touch->touchpad_pos_x = VIDEO_SCALE_W(vp.full_dims);
+                  else if (touch->touchpad_pos_x > VIDEO_SCALE_W(udev_vp.full_dims))
+                     touch->touchpad_pos_x = VIDEO_SCALE_W(udev_vp.full_dims);
                   touch->touchpad_pos_y += VIDEO_POS_Y(touch->pointer_ma_rel) * touch->touchpad_sensitivity;
                   if (touch->touchpad_pos_y < 0.0f)
                      touch->touchpad_pos_y = 0.0f;
-                  else if (touch->touchpad_pos_y > VIDEO_SCALE_H(vp.full_dims))
-                     touch->touchpad_pos_y = VIDEO_SCALE_H(vp.full_dims);
+                  else if (touch->touchpad_pos_y > VIDEO_SCALE_H(udev_vp.full_dims))
+                     touch->touchpad_pos_y = VIDEO_SCALE_H(udev_vp.full_dims);
 
                   /* Backup last values for delta. */
                   last_mouse_pos_x   = VIDEO_POS_X(touch->mouse_pos);
@@ -2600,15 +2548,8 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
             break;
       }
 
+      slot_curr->change = UDEV_TOUCH_CHANGE_NONE;
    }
-
-   /* Copy staging to current slots and prepare for next round */
-   memcpy(touch->current, touch->staging, sizeof(udev_slot_state_t) * touch->info_slots.range);
-   touch->current_active = touch->staging_active;
-
-   /* Reset the change flag to prepare for next round */
-   for (iii = 0; iii < touch->info_slots.range; ++iii)
-      touch->staging[iii].change = UDEV_TOUCH_CHANGE_NONE;
 }
 
 /**
@@ -3172,6 +3113,8 @@ static void udev_input_describe_device(udev_input_device_t *device,
    unsigned i;
 
    memset(kb, 0, sizeof(*kb));
+   device->kb_key[0] = '\0';
+   kb->key     = device->kb_key;
    kb->boot    = -1;
    kb->group   = INPUT_KBDEV_NONE;
    kb->pointer = (type != UDEV_INPUT_KEYBOARD);
@@ -3193,10 +3136,10 @@ static void udev_input_describe_device(udev_input_device_t *device,
       char *part = strrchr(phys, '/');
       if (part && !strncmp(part, "/input", 6))
          *part   = '\0';
-      strlcpy(kb->key, phys, sizeof(kb->key));
+      strlcpy(device->kb_key, phys, sizeof(device->kb_key));
    }
    else if (uniq[0])
-      strlcpy(kb->key, uniq, sizeof(kb->key));
+      strlcpy(device->kb_key, uniq, sizeof(device->kb_key));
 
    kb->boot_mouse = -1;
 
@@ -3368,13 +3311,52 @@ static void udev_input_list_keyboards(udev_input_t *udev)
    (void)groups;
 }
 
+static void udev_input_free_device(udev_input_device_t *device)
+{
+#ifdef UDEV_TOUCH_SUPPORT
+   if (device->touch.staging)
+      udev_destroy_touch_dev(device);
+#endif
+   close(device->fd);
+   free(device);
+}
+
+/* Grow only the pointer table. The event queue retains device addresses. */
+static bool udev_input_append_device(udev_input_t *udev,
+      udev_input_device_t *device)
+{
+   if (!udev->devices)
+   {
+      udev->devices         = udev->local_devices;
+      udev->device_capacity = ARRAY_SIZE(udev->local_devices);
+   }
+   if (udev->num_devices == udev->device_capacity)
+   {
+      udev_input_device_t **grown;
+      size_t capacity = udev->device_capacity;
+      bool local = udev->devices == udev->local_devices;
+      if (capacity > (size_t)-1 / sizeof(*grown) / 2)
+         return false;
+      grown = (udev_input_device_t**)realloc(local ? NULL : udev->devices,
+            2 * capacity * sizeof(*grown));
+      if (!grown)
+         return false;
+      if (local)
+         memcpy(grown, udev->local_devices, sizeof(udev->local_devices));
+      udev->devices         = grown;
+      udev->device_capacity = 2 * capacity;
+   }
+   udev->devices[udev->num_devices++] = device;
+   return true;
+}
+
 static int udev_input_add_device(udev_input_t *udev,
-      enum udev_input_dev_type type, const char *devnode, device_handle_cb cb)
+      enum udev_input_dev_type type, const char *devnode, device_handle_cb cb,
+      unsigned *denied)
 {
    unsigned char keycaps[(KEY_MAX / 8) + 1] = {'\0'};
    unsigned char abscaps[(ABS_MAX / 8) + 1] = {'\0'};
    unsigned char relcaps[(REL_MAX / 8) + 1] = {'\0'};
-   udev_input_device_t **tmp                = NULL;
    udev_input_device_t *device              = NULL;
    struct input_absinfo absinfo;
    int fd                                   = -1;
@@ -3386,13 +3368,14 @@ static int udev_input_add_device(udev_input_t *udev,
    struct kevent event;
 #endif
 
-   st.st_dev = 0;
-
-   if (stat(devnode, &st) < 0)
-      goto end;
-
    fd = open(devnode, O_RDONLY | O_NONBLOCK);
    if (fd < 0)
+   {
+      if (denied && errno == EACCES)
+         (*denied)++;
+      return 0;
+   }
+   if (fstat(fd, &st) < 0)
       goto end;
 
    device = (udev_input_device_t*)calloc(1, sizeof(*device));
@@ -3487,8 +3470,9 @@ static int udev_input_add_device(udev_input_t *udev,
       if (touch)
       {
 #ifdef UDEV_TOUCH_SUPPORT
-          udev_init_touch_dev(device);
-          udev_sync_touch(device);
+         udev_init_touch_dev(device);
+         if (device->touch.is_touch_device)
+            udev_sync_touch(device);
 #endif
       }
 
@@ -3496,14 +3480,12 @@ static int udev_input_add_device(udev_input_t *udev,
          goto end;
    }
 
-   tmp = (udev_input_device_t**)realloc(udev->devices,
-         (udev->num_devices + 1) * sizeof(*udev->devices));
-
-   if (!tmp)
+#ifdef UDEV_TOUCH_SUPPORT
+   if (cb == udev_handle_touch && !device->touch.staging)
       goto end;
-
-   tmp[udev->num_devices++] = device;
-   udev->devices            = tmp;
+#endif
+   if (!udev_input_append_device(udev, device))
+      goto end;
 
 #if defined(HAVE_EPOLL)
    event.events             = EPOLLIN;
@@ -3530,10 +3512,10 @@ end:
     * an error */
    if (ret != 1)
    {
-      if (fd >= 0)
-         close(fd);
       if (device)
-         free(device);
+         udev_input_free_device(device);
+      else if (fd >= 0)
+         close(fd);
    }
 
    return ret;
@@ -3568,8 +3550,7 @@ static void udev_input_remove_device(udev_input_t *udev, const char *devnode)
          }
       }
 
-      close(udev->devices[i]->fd);
-      free(udev->devices[i]);
+      udev_input_free_device(udev->devices[i]);
       memmove(udev->devices + i, udev->devices + i + 1,
             (udev->num_devices - (i + 1)) * sizeof(*udev->devices));
       udev->num_devices--;
@@ -3630,7 +3611,7 @@ static void udev_input_handle_hotplug(udev_input_t *udev)
 
    /* Hotplug add */
    if (string_is_equal(action, "add"))
-      udev_input_add_device(udev, dev_type, devnode, cb);
+      udev_input_add_device(udev, dev_type, devnode, cb, NULL);
    /* Hotplug remove */
    else if (string_is_equal(action, "remove"))
       udev_input_remove_device(udev, devnode);
@@ -3671,7 +3652,6 @@ static void udev_input_adopt_rel_pointer_position_from_mouse(
    static int noX11DispX = 0;
    static int noX11DispY = 0;
 
-   const struct video_viewport view = udev_vp;
    bool r = udev_vp_ok;
    int dx = udev_mouse_get_x(mouse);
    int dy = udev_mouse_get_y(mouse);
@@ -3679,10 +3659,10 @@ static void udev_input_adopt_rel_pointer_position_from_mouse(
          && (dx || dy)
          && video_driver_display_type_get() != RARCH_DISPLAY_X11)
    {
-      int minX      = VIDEO_POS_X(view.pos);
-      int maxX      = VIDEO_POS_X(view.pos) + VIDEO_SCALE_W(view.dims);
-      int minY      = VIDEO_POS_Y(view.pos);
-      int maxY      = VIDEO_POS_Y(view.pos) + VIDEO_SCALE_H(view.dims);
+      int minX      = VIDEO_POS_X(udev_vp.pos);
+      int maxX      = VIDEO_POS_X(udev_vp.pos) + VIDEO_SCALE_W(udev_vp.dims);
+      int minY      = VIDEO_POS_Y(udev_vp.pos);
+      int maxY      = VIDEO_POS_Y(udev_vp.pos) + VIDEO_SCALE_H(udev_vp.dims);
       /* Not running in a window. */
       noX11DispX    = noX11DispX + dx;
       if (noX11DispX < minX)
@@ -3835,13 +3815,12 @@ rewait:
 static bool udev_pointer_is_off_window(const udev_input_t *udev)
 {
 #ifdef HAVE_X11
-   const struct video_viewport view = udev_vp;
    bool r = udev_vp_ok;
    if (r)
       return (VIDEO_POS_X(udev->os_pointer_pos) < 0
-           || VIDEO_POS_X(udev->os_pointer_pos) >= (int)VIDEO_SCALE_W(view.full_dims)
+           || VIDEO_POS_X(udev->os_pointer_pos) >= (int)VIDEO_SCALE_W(udev_vp.full_dims)
            || VIDEO_POS_Y(udev->os_pointer_pos) < 0
-           || VIDEO_POS_Y(udev->os_pointer_pos) >= (int)VIDEO_SCALE_H(view.full_dims));
+           || VIDEO_POS_Y(udev->os_pointer_pos) >= (int)VIDEO_SCALE_H(udev_vp.full_dims));
 #endif
    return false;
 }
@@ -3950,10 +3929,12 @@ static bool udev_port_key_pressed(udev_input_t *udev,
 {
    unsigned i;
    int bit = rarch_keysym_lut[key];
-   if (!key || own == -2)
+   /* The merged state includes every keyboard part. Only held keys
+    * need a search for the part that belongs to this port. */
+   if (!key || own == -2 || !BIT_GET(udev->state, bit))
       return false;
    if (own < 0)
-      return BIT_GET(udev->state, bit);
+      return true;
    for (i = 0; i < udev->num_devices; i++)
       if (     udev->devices[i]->kbdev.group == (uint8_t)own
             && udev->devices[i]->type == UDEV_INPUT_KEYBOARD
@@ -4148,10 +4129,10 @@ static void udev_input_free(void *data)
 
    for (i = 0; i < udev->num_devices; i++)
    {
-      close(udev->devices[i]->fd);
-      free(udev->devices[i]);
+      udev_input_free_device(udev->devices[i]);
    }
-   free(udev->devices);
+   if (udev->devices != udev->local_devices)
+      free(udev->devices);
 
    if (udev->monitor)
       udev_monitor_unref(udev->monitor);
@@ -4256,29 +4237,13 @@ static bool open_devices(udev_input_t *udev,
 
       /* Get the filename of the /sys entry for the device
        * and create a udev_device object (dev) representing it. */
-      dev     = udev_device_new_from_syspath(udev->udev, name);
+      dev = udev_device_new_from_syspath(udev->udev, name);
+      if (!dev)
+         continue;
       devnode = udev_device_get_devnode(dev);
-
-      if (devnode)
-      {
-         int fd = open(devnode, O_RDONLY | O_NONBLOCK);
-
-         if (fd != -1)
-         {
-            if (udev_input_add_device(udev, type, devnode, cb) == 0)
-               RARCH_DBG("[udev] udev_input_add_device error: %s (%s).\n",
-                     devnode, strerror(errno));
-
-            close(fd);
-         }
-         else
-         {
-            if (errno == EACCES)
-               (*denied)++;
-            RARCH_DBG("[udev] Could not open \"%s\": %s.\n",
-                  devnode, strerror(errno));
-         }
-      }
+      if (devnode && udev_input_add_device(udev, type, devnode, cb, denied) == 0)
+         RARCH_DBG("[udev] udev_input_add_device error: %s (%s).\n",
+               devnode, strerror(errno));
       udev_device_unref(dev);
    }
 

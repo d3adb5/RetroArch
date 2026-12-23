@@ -16,10 +16,8 @@
  *
  *   xmb         The same fixture against the other horizontal list;
  *               the explore view's node no longer aliases the cursor.
- *               Each horizontal-list node owns a copy of its
- *               playlist's console name; every copy of the fixture
- *               playlist's name must be freed by deinit. The link
- *               wraps strdup and free (see build.sh) to count them.
+ *               The fixture playlist's list-owned caption must appear
+ *               and its owner must be freed by deinit.
  *
  *   materialui  An icon whose decode is still queued when the playlist
  *               icon array is freed and rebuilt (RESET_HORIZONTAL_LIST
@@ -84,12 +82,13 @@ static unsigned failures = 0;
 
 /* --- the string accounting ----------------------------------------- */
 
-/* build.sh links with --wrap=strdup --wrap=free. Every strdup of
- * watch_text is recorded until it is freed; whatever is still recorded
- * after deinit was never freed. Inert while watch_text is NULL. */
+/* Watch the fixture caption after the real setter installs it. Track
+ * the string store when it owns the caption, or the standalone string
+ * when the setter used its fallback. A store can own several rows. */
 #define WATCH_MAX 64
 
-char *__real_strdup(const char *s);
+void __real_menu_displaylist_set_playlist_name(menu_rows_t *list,
+      size_t index, bool truncate, bool utf8);
 void  __real_free(void *p);
 
 static const char *watch_text;
@@ -98,18 +97,26 @@ static unsigned    watched_count;
 static unsigned    watched_overflow;
 static unsigned    watched_seen;
 
-char *__wrap_strdup(const char *s)
+void __wrap_menu_displaylist_set_playlist_name(menu_rows_t *list,
+      size_t index, bool truncate, bool utf8)
 {
-   char *p = __real_strdup(s);
-   if (p && watch_text && !strcmp(s, watch_text))
-   {
-      watched_seen++;
-      if (watched_count < WATCH_MAX)
-         watched[watched_count++] = p;
-      else
-         watched_overflow++;
-   }
-   return p;
+   char *caption;
+   void *owner;
+   unsigned i;
+   __real_menu_displaylist_set_playlist_name(list, index, truncate, utf8);
+   caption = list->list[index].alt;
+   if (!watch_text || !caption || strcmp(caption, watch_text))
+      return;
+   watched_seen++;
+   owner = menu_string_store_has(list->strings, caption)
+         ? (void*)list->strings : (void*)caption;
+   for (i = 0; i < watched_count; i++)
+      if (watched[i] == owner)
+         return;
+   if (watched_count < WATCH_MAX)
+      watched[watched_count++] = owner;
+   else
+      watched_overflow++;
 }
 
 void __wrap_free(void *p)
@@ -519,6 +526,50 @@ static void run_tasks(void)
 /* A context reset with no destroy before it loads the icon sets again
  * into the surfaces they are in, which retire the textures they had:
  * the header must not go on drawing the logo it was given before. */
+static void ozone_refresh_icons(struct menu_state *menu_st)
+{
+   menu_st->driver_ctx->environ_cb(MENU_ENVIRON_RESET_HORIZONTAL_LIST,
+         NULL, menu_st->userdata);
+   run_tasks();
+   one_frame();
+}
+
+static void ozone_shared_fallback_test(struct menu_state *menu_st)
+{
+   char path[768];
+   char name[64];
+   unsigned i, had_live;
+   fill_pathname_join_special(path, icons_dir, "default.png", sizeof(path));
+   CHECK(write_file(path, png_1x1, sizeof(png_1x1)), "cannot write fallback icon");
+   fill_pathname_join_special(path, icons_dir, "default-content.png", sizeof(path));
+   CHECK(write_file(path, png_1x1, sizeof(png_1x1)), "cannot write fallback content icon");
+   ozone_refresh_icons(menu_st);
+   had_live = live_count;
+   for (i = 0; i < 31; i++)
+   {
+      snprintf(name, sizeof(name), "Fallback %02u.lpl", i);
+      fill_pathname_join_special(path, playlists_dir, name, sizeof(path));
+      CHECK(write_text(path, "{\"version\":\"1.5\",\"items\":[]}"),
+            "cannot write fallback playlist");
+   }
+   ozone_refresh_icons(menu_st);
+   CHECK(live_count == had_live,
+         "31 additional playlists added %u live textures instead of sharing fallbacks",
+         live_count - had_live);
+   fill_pathname_join_special(path, icons_dir, "Harness System.png", sizeof(path));
+   CHECK(write_file(path, png_1x1, sizeof(png_1x1)), "cannot write custom icon");
+   fill_pathname_join_special(path, icons_dir, "Harness System-content.png", sizeof(path));
+   CHECK(write_file(path, png_1x1, sizeof(png_1x1)), "cannot write custom content icon");
+   ozone_refresh_icons(menu_st);
+   CHECK(live_count == had_live + 2, "custom icons did not replace borrowed fallbacks");
+   fill_pathname_join_special(path, icons_dir, "Harness System.png", sizeof(path));
+   filestream_delete(path);
+   fill_pathname_join_special(path, icons_dir, "Harness System-content.png", sizeof(path));
+   filestream_delete(path);
+   ozone_refresh_icons(menu_st);
+   CHECK(live_count == had_live, "custom icons leaked when returning to fallbacks");
+}
+
 static void ozone_header_reset_test(struct menu_state *menu_st)
 {
    unsigned had_live = live_draws;
@@ -648,7 +699,7 @@ int main(int argc, char *argv[])
    if (string_is_equal(menu_driver, "contentless"))
    {
       /* Building the list makes the icon state and queues its decodes */
-      file_list_t list;
+      menu_rows_t list;
       unsigned count;
       unsigned had = loads;
       memset(&list, 0, sizeof(list));
@@ -656,7 +707,7 @@ int main(int argc, char *argv[])
             MENU_CONTENTLESS_CORES_DISPLAY_ALL);
       CHECK(count == 1, "fixture: %u contentless core(s) listed, want 1",
             count);
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
       run_tasks();
       CHECK(menu_contentless_cores_get_entry_icon("harness_libretro") != 0,
             "the core's icon did not land");
@@ -700,6 +751,7 @@ int main(int argc, char *argv[])
 
    if (string_is_equal(menu_driver, "ozone"))
    {
+      ozone_shared_fallback_test(menu_st);
       ozone_header_reset_test(menu_st);
       ozone_theme_cache_test(menu_st);
    }
@@ -720,10 +772,10 @@ int main(int argc, char *argv[])
    if (watch_text)
    {
       CHECK(watched_seen > 0,
-            "fixture: no copy of \"%s\" was ever made", watch_text);
+            "fixture: playlist caption \"%s\" was never installed", watch_text);
       CHECK(watched_count == 0 && watched_overflow == 0,
-            "%u of %u copies of \"%s\" not freed by deinit",
-            watched_count + watched_overflow, watched_seen, watch_text);
+            "%u caption owner(s) for \"%s\" still live or untracked at deinit",
+            watched_count + watched_overflow, watch_text);
    }
    CHECK(live_count == 0,
          "%u texture(s) still live after deinit (%u loaded, %u unloaded)",

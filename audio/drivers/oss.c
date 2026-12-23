@@ -19,7 +19,7 @@
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <compat/strl.h>
-#include <lists/string_list.h>
+#include "../device_list.h"
 #include <unistd.h>
 #include <errno.h>
 #include <string.h>
@@ -212,11 +212,7 @@ static void *oss_init(const char *device,
          memcpy(ossaudio->order, o, sizeof(o));
       }
       else if (channels == 4)
-      {
-         static const unsigned o[4] = { 0, 1, 2, 3 };
          ossaudio->layout = AUDIO_LAYOUT_STEREO | AUDIO_SPEAKER_BACK_LEFT | AUDIO_SPEAKER_BACK_RIGHT;
-         memcpy(ossaudio->order, o, sizeof(o));
-      }
       ossaudio->channels = (unsigned)channels;
       if (channels > 2)
          RARCH_LOG("[OSS] Opened %d channels, layout 0x%03x, in OSS's channel order.\n", channels, ossaudio->layout);
@@ -254,7 +250,11 @@ static ssize_t oss_write(void *data, const void *s, size_t len)
    oss_audio_t *ossaudio  = (oss_audio_t*)data;
    if (len == 0)
       return 0;
-   if (ossaudio->channels > 2)
+   /* Quad already has the OSS order. Keep the whole-frame boundary
+    * used by the multichannel writer while borrowing the input. */
+   if (ossaudio->channels == 4)
+      len -= len % OSS_FRAME_BYTES;
+   else if (ossaudio->channels > 4)
    {
       /* into OSS's channel order, a whole frame at a time */
       size_t frames = len / OSS_FRAME_BYTES, f;
@@ -489,11 +489,9 @@ static bool oss_use_float(void *data)
 static void *oss_device_list_new(void *data)
 {
    int i;
-   union string_list_elem_attr attr;
-   struct string_list *sl = string_list_new();
+   struct audio_device_list *sl = audio_device_list_new();
 
    (void)data;
-   attr.i = 0;
    if (!sl)
       return NULL;
 
@@ -528,8 +526,7 @@ static void *oss_device_list_new(void *data)
       if (fd >= 0)
          close(fd);
 
-      attr.i = i;
-      string_list_append(sl, label, attr);
+      audio_device_list_append(sl, label, i);
    }
 
    return sl;
@@ -537,10 +534,10 @@ static void *oss_device_list_new(void *data)
 
 static void oss_device_list_free(void *data, void *array_list_data)
 {
-   struct string_list *sl = (struct string_list*)array_list_data;
+   struct audio_device_list *sl = (struct audio_device_list*)array_list_data;
    (void)data;
    if (sl)
-      string_list_free(sl);
+      audio_device_list_free(sl);
 }
 
 static uint32_t oss_layout(void *data)

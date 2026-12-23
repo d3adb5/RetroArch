@@ -39,10 +39,19 @@ run() {
 
 src='\.(c|h|m|mm|cpp|cc|cxx|hpp|inl)$'
 
+if has '\.(h|hpp|inl)$|^tools/qt_keyword_check\.sh$' && command -v "${CXX:-g++}" >/dev/null 2>&1; then
+   run "Qt companion header keywords" sh tools/qt_keyword_check.sh
+fi
+
 if has "$src"; then
    run "Windows SDK macro names" $PY tools/win_macro_names_check.py
    run "overlapping copies" tools/check.sh tools/overlap_copy_check.c
    run "extern C prototypes" tools/check.sh tools/extern_c_prototype_check.c
+fi
+
+if has '^(menu/menu_driver\.c|libretro-common/file/file_watch\.c|tools/msvc2005_types_check\.py)$' \
+      && [ "$(uname -s)" = Linux ] && command -v clang >/dev/null 2>&1; then
+   run "VC8 conversion checks" $PY tools/msvc2005_types_check.py
 fi
 
 if has '^(gfx|libretro-common/vulkan)/'; then
@@ -57,6 +66,7 @@ if has '^(menu/|intl/|msg_hash|settings/)'; then
    run "msg_hash packed table" tools/check.sh tools/msg_hash_packed_check.c
    run "msg_hash formats" tools/check.sh tools/msg_hash_format_check.c
    run "sublabel map order" $PY tools/sublabel_map_check.py
+   run "displaylist descriptors" $PY tools/displaylist_setting_check.py
    lbl_before=$(git hash-object msg_hash_lbl_str.h)
    $PY tools/gen_lbl_str.py >/dev/null 2>&1
    if [ "$(git hash-object msg_hash_lbl_str.h)" != "$lbl_before" ]; then

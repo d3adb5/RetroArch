@@ -222,6 +222,7 @@ bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec, int key,
 /* No threaded wrapper here: a texture is always released on the thread
  * that draws */
 bool video_thread_is_video_thread(void) { return true; }
+void frontend_ps3_sysutil_pump(void) { }
 void gcmResetFlipStatus(void)
 {
    fake_flip_status = 1;
@@ -600,6 +601,18 @@ static void test_texture_grow(void)
          "texture_grow: a smaller frame loads");
    CHECK(rsx_finish_calls == finishes,
          "texture_grow: a smaller frame keeps the buffer");
+
+   /* A cropped window keeps its source pitch in the GPU texture. */
+   memset(tex.data, 0xee, sizeof(frame32));
+   CHECK(rsx_load_texture_data(rsx, &tex, frame32 + 4, 15, 4, 64,
+            true, false, TEXTURE_FILTER_NEAREST),
+         "texture_grow: a cropped frame loads");
+   for (i = 0; i < 4; i++)
+   {
+      const u8 *dst = (const u8*)tex.data + i * 64;
+      CHECK(!memcmp(dst, frame32 + 4 + i * 64, 60) && dst[60] == 0xee,
+            "texture_grow: visible pixels follow the pitch and padding is kept");
+   }
 
    driver_down(rsx);
    printf("texture_grow: ok\n");

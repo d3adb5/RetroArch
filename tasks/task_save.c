@@ -20,7 +20,6 @@
 #include <time.h>
 
 #include <compat/strl.h>
-#include <lists/string_list.h>
 #include <streams/interface_stream.h>
 #include <streams/file_stream.h>
 #include <streams/rzip_stream.h>
@@ -144,6 +143,57 @@ struct sram_block
    unsigned console;
 };
 
+/* Keep private bytes across unserialize, which may replace core memory. */
+static struct sram_block *content_backup_sram(size_t *num_blocks)
+{
+   struct sram_block *blocks;
+   unsigned console;
+   size_t count = 0, used = 0;
+   if (!savefile_count_console(0) || !config_get_ptr()->bools.block_sram_overwrite)
+      return NULL;
+
+   RARCH_LOG("[SRAM] %s.\n", msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
+   for (console = 0; console < RUNLOOP_CONSOLES; console++)
+      count += savefile_count_console(console);
+   if (!(blocks = (struct sram_block*)calloc(count, sizeof(*blocks))))
+      return NULL;
+   for (console = 0; console < RUNLOOP_CONSOLES; console++)
+   {
+      size_t i, n = savefile_count_console(console);
+      for (i = 0; i < n; i++)
+      {
+         retro_ctx_memory_info_t mem = {0};
+         mem.id = savefile_memory_type(console, i);
+         core_get_memory_console(console, &mem);
+         if (mem.data && mem.size && (blocks[used].data = malloc(mem.size)))
+         {
+            memcpy(blocks[used].data, mem.data, mem.size);
+            blocks[used].type    = mem.id;
+            blocks[used].console = console;
+            blocks[used].size    = mem.size;
+            used++;
+         }
+      }
+   }
+   *num_blocks = used;
+   return blocks;
+}
+
+static void content_restore_sram(struct sram_block *blocks, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count; i++)
+   {
+      retro_ctx_memory_info_t mem = {0};
+      mem.id = blocks[i].type;
+      core_get_memory_console(blocks[i].console, &mem);
+      if (mem.data)
+         memcpy(mem.data, blocks[i].data, MIN(mem.size, blocks[i].size));
+      free(blocks[i].data);
+   }
+   free(blocks);
+}
+
 enum save_task_state_flags
 {
    SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF   = (1 << 0),
@@ -247,6 +297,14 @@ static save_task_state_t *state_tasks_pending;
 
 static void content_load_and_save_state_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *error);
+static retro_task_t *state_task_new(void)
+{
+   retro_task_t *task = task_init_with_state(sizeof(save_task_state_t));
+   if (task)
+      memset(task->state, 0, sizeof(save_task_state_t));
+   return task;
+}
+
 static bool task_push_save_state(const char *path, void *data, size_t len,
       bool autosave, bool first, int slot,
       retro_task_callback_t cb, void *user_data);
@@ -427,7 +485,6 @@ static void state_tasks_release(void)
                   msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO));
          task_free_title(task);
          state_task_return_spare(state);
-         free(state);
          free(task);
          if (!queued)
             continue;
@@ -466,16 +523,14 @@ typedef struct rastate_size_info
  **/
 bool content_undo_load_state(void)
 {
-   unsigned i;
    bool ret                  = false;
    bool captured             = false;
    bool ramped               = false;
-   unsigned num_blocks       = 0;
+   size_t num_blocks       = 0;
    void *restore_data        = NULL;
    size_t restore_size       = 0;
    size_t restore_cap        = 0;
    struct sram_block *blocks = NULL;
-   struct string_list *savefile_list = (struct string_list*)savefile_ptr_get();
 
    /* The undo buffer holds a state this core produced during this
     * session - its existence outranks (possibly stale) metadata. */
@@ -493,70 +548,7 @@ bool content_undo_load_state(void)
          (unsigned)undo_load_buf.size,
          msg_hash_to_str(MSG_BYTES));
 
-   /* TODO/FIXME - This checking of SRAM overwrite,
-    * the backing up of it and
-    * its flushing could all be in their
-    * own functions... */
-   if (     savefile_list
-         && savefile_list->size
-         && config_get_ptr()->bools.block_sram_overwrite)
-   {
-      unsigned console;
-      struct string_list *list;
-      size_t count = 0;
-
-      RARCH_LOG("[SRAM] %s.\n",
-            msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
-
-      /* every console's */
-      for (console = 0; console < RUNLOOP_CONSOLES; console++)
-         if ((list = (struct string_list*)
-               savefile_ptr_get_console(console)))
-            count += list->size;
-      if ((blocks = (struct sram_block*)
-         calloc(count, sizeof(*blocks))))
-      {
-         for (console = 0; console < RUNLOOP_CONSOLES; console++)
-            if ((list = (struct string_list*)
-                  savefile_ptr_get_console(console)))
-               for (i = 0; i < list->size; i++, num_blocks++)
-               {
-                  blocks[num_blocks].type    = list->elems[i].attr.i;
-                  blocks[num_blocks].console = console;
-               }
-      }
-   }
-
-   for (i = 0; i < num_blocks; i++)
-   {
-      retro_ctx_memory_info_t    mem_info;
-
-      mem_info.id = blocks[i].type;
-      core_get_memory_console(blocks[i].console, &mem_info);
-
-      blocks[i].size = mem_info.size;
-   }
-
-   for (i = 0; i < num_blocks; i++)
-      if (blocks[i].size)
-         blocks[i].data = malloc(blocks[i].size);
-
-   /* Backup current SRAM which is overwritten by unserialize. */
-   for (i = 0; i < num_blocks; i++)
-   {
-      if (blocks[i].data)
-      {
-         retro_ctx_memory_info_t    mem_info;
-         const void *ptr = NULL;
-
-         mem_info.id = blocks[i].type;
-
-         core_get_memory_console(blocks[i].console, &mem_info);
-
-         if ((ptr = mem_info.data))
-            memcpy(blocks[i].data, ptr, blocks[i].size);
-      }
-   }
+   blocks = content_backup_sram(&num_blocks);
 
    /* The state about to be restored lives in undo_load_buf, and the
     * capture below overwrites undo_load_buf - so the bytes being
@@ -609,29 +601,7 @@ bool content_undo_load_state(void)
       undo_load_buf.capacity = restore_cap;
    }
 
-    /* Flush back. */
-   for (i = 0; i < num_blocks; i++)
-   {
-      if (blocks[i].data)
-      {
-         retro_ctx_memory_info_t    mem_info;
-         void *ptr   = NULL;
-
-         mem_info.id = blocks[i].type;
-
-         core_get_memory_console(blocks[i].console, &mem_info);
-
-         if ((ptr = mem_info.data))
-            memcpy(ptr, blocks[i].data, blocks[i].size);
-      }
-   }
-
-   for (i = 0; i < num_blocks; i++)
-   {
-      free(blocks[i].data);
-      blocks[i].data = NULL;
-   }
-   free(blocks);
+   content_restore_sram(blocks, num_blocks);
 
    if (!ret)
    {
@@ -656,7 +626,6 @@ static void undo_save_state_cb(retro_task_t *task,
 
    /* The undo took the backup with it at its push; whatever
     * undo_save_buf holds now is a later save's */
-   free(state);
    state_tasks_release();
 }
 
@@ -725,6 +694,10 @@ static void task_save_handler_finished(retro_task_t *task,
                msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
    }
 
+   /* The file is in place, or the old one still is: either way the
+    * dates read before this are read again */
+   runloop_savestate_files_changed();
+
    /* An undo's data was moved out of undo_save_buf at its push, so
     * every save owns what it writes */
    if (state->data)
@@ -737,8 +710,7 @@ static void task_save_handler_finished(retro_task_t *task,
    state->fe_replay  = NULL;
    state->fe_cheevos = NULL;
 
-   /* The state itself is the callback's task_data, which frees it:
-    * nothing is allocated here, so the callback always has it. */
+   /* The task owns this state through its completion callback. */
    task_set_data(task, state);
 }
 
@@ -1330,12 +1302,11 @@ static void task_save_handler(retro_task_t *task)
  **/
 static bool task_push_undo_save_state(const char *path, void *data, size_t len)
 {
-   retro_task_t       *task      = task_init();
-   save_task_state_t *state      = (save_task_state_t*)
-      calloc(1, sizeof(*state));
+   retro_task_t *task = state_task_new();
 
-   if (task && state)
+   if (task)
    {
+      save_task_state_t *state = (save_task_state_t*)task->state;
       settings_t *settings  = config_get_ptr();
 
       strlcpy(state->path, path, sizeof(state->path));
@@ -1351,7 +1322,6 @@ static bool task_push_undo_save_state(const char *path, void *data, size_t len)
          state->flags      |= SAVE_TASK_FLAG_MUTE;
 
       task->type            = TASK_TYPE_BLOCKING;
-      task->state           = state;
       task->handler         = task_save_handler;
       task->callback        = undo_save_state_cb;
       task->title           = strdup(msg_hash_to_str(MSG_UNDOING_SAVE_STATE));
@@ -1371,13 +1341,7 @@ static bool task_push_undo_save_state(const char *path, void *data, size_t len)
        * the caller */
       task_free_title(task);
       free(task);
-      task = NULL;
    }
-
-   if (state)
-      free(state);
-   if (task)
-      free(task);
 
    return false;
 }
@@ -1441,9 +1405,7 @@ static void task_load_handler_finished(retro_task_t *task,
    if (!task_get_error(task) && ((flg & RETRO_TASK_FLG_CANCELLED) > 0))
       task_set_error(task, strdup("Task canceled"));
 
-   /* The state, with the data read into it, is the callback's
-    * task_data, which frees both: nothing is allocated here, so the
-    * callback always has it. */
+   /* The callback borrows the task's state and takes the read buffer. */
    task_set_data(task, state);
 }
 
@@ -1912,14 +1874,12 @@ static void content_load_state_apply(retro_task_t *task,
       void *task_data,
       void *user_data, const char *error)
 {
-   unsigned i;
    bool ret;
    load_task_data_t *load_data = (load_task_data_t*)task_data;
    ssize_t _len;
-   unsigned num_blocks         = 0;
+   size_t num_blocks         = 0;
    void *buf;
    struct sram_block *blocks   = NULL;
-   struct string_list *savefile_list = (struct string_list*)savefile_ptr_get();
 
    /* The state is applied below; the load is no longer pending
     * whichever way this callback exits. */
@@ -1961,71 +1921,10 @@ static void content_load_state_apply(retro_task_t *task,
 
       if (load_data->done_cb)
          load_data->done_cb(task, load_data->path, user_data, NULL);
-      free(load_data);
       return;
    }
 
-   if (     savefile_list
-         && savefile_list->size
-         && config_get_ptr()->bools.block_sram_overwrite
-      )
-   {
-      unsigned console;
-      struct string_list *list;
-      size_t count = 0;
-
-      RARCH_LOG("[SRAM] %s.\n",
-            msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
-
-      /* every console's */
-      for (console = 0; console < RUNLOOP_CONSOLES; console++)
-         if ((list = (struct string_list*)
-               savefile_ptr_get_console(console)))
-            count += list->size;
-      if ((blocks = (struct sram_block*)
-         calloc(count, sizeof(*blocks))))
-      {
-         for (console = 0; console < RUNLOOP_CONSOLES; console++)
-            if ((list = (struct string_list*)
-                  savefile_ptr_get_console(console)))
-               for (i = 0; i < list->size; i++, num_blocks++)
-               {
-                  blocks[num_blocks].type    = list->elems[i].attr.i;
-                  blocks[num_blocks].console = console;
-               }
-      }
-   }
-
-   for (i = 0; i < num_blocks; i++)
-   {
-      retro_ctx_memory_info_t mem_info;
-
-      mem_info.id    = blocks[i].type;
-      core_get_memory_console(blocks[i].console, &mem_info);
-
-      blocks[i].size = mem_info.size;
-   }
-
-   for (i = 0; i < num_blocks; i++)
-      if (blocks[i].size)
-         blocks[i].data = malloc(blocks[i].size);
-
-   /* Backup current SRAM which is overwritten by unserialize. */
-   for (i = 0; i < num_blocks; i++)
-   {
-      if (blocks[i].data)
-      {
-         retro_ctx_memory_info_t mem_info;
-         const void *ptr = NULL;
-
-         mem_info.id     = blocks[i].type;
-
-         core_get_memory_console(blocks[i].console, &mem_info);
-
-         if ((ptr = mem_info.data))
-            memcpy(blocks[i].data, ptr, blocks[i].size);
-      }
-   }
+   blocks = content_backup_sram(&num_blocks);
 
    /* A state load is a discontinuity in the game's own audio, and the work
     * below blocks this thread long enough for the device to run dry. End the
@@ -2042,26 +1941,7 @@ static void content_load_state_apply(retro_task_t *task,
       audio_driver_jump_fade_end(ramped);
    }
 
-   /* Flush back. */
-   for (i = 0; i < num_blocks; i++)
-   {
-      if (blocks[i].data)
-      {
-         retro_ctx_memory_info_t    mem_info;
-         void *ptr   = NULL;
-
-         mem_info.id = blocks[i].type;
-
-         core_get_memory_console(blocks[i].console, &mem_info);
-
-         if ((ptr = mem_info.data))
-            memcpy(ptr, blocks[i].data, blocks[i].size);
-      }
-   }
-
-   for (i = 0; i < num_blocks; i++)
-      free(blocks[i].data);
-   free(blocks);
+   content_restore_sram(blocks, num_blocks);
 
    if (!ret)
       goto error;
@@ -2069,7 +1949,6 @@ static void content_load_state_apply(retro_task_t *task,
    if (load_data->done_cb)
       load_data->done_cb(task, load_data->path, user_data, NULL);
    free(buf);
-   free(load_data);
 
    return;
 
@@ -2087,7 +1966,6 @@ error:
    }
    if (buf)
       free(buf);
-   free(load_data);
 }
 
 static void content_load_state_cb(retro_task_t *task,
@@ -2116,17 +1994,12 @@ static void save_state_cb(retro_task_t *task,
    if (state->done_cb)
       state->done_cb(task, state->path, user_data, error);
 #ifdef HAVE_SCREENSHOTS
-   {
-      char               *path   = strdup(state->path);
-      if (state->flags & SAVE_TASK_FLAG_THUMBNAIL_ENABLE)
-         take_screenshot(config_get_ptr()->paths.directory_screenshot,
-               path, true,
-               state->flags & SAVE_TASK_FLAG_HAS_VALID_FB, false, true);
-      free(path);
-   }
+   if (state->flags & SAVE_TASK_FLAG_THUMBNAIL_ENABLE)
+      take_screenshot(config_get_ptr()->paths.directory_screenshot,
+            state->path, true,
+            state->flags & SAVE_TASK_FLAG_HAS_VALID_FB, false, true);
 #endif
 
-   free(state);
    state_tasks_release();
 }
 
@@ -2194,11 +2067,15 @@ static bool task_push_save_state(const char *path, void *data, size_t len,
       retro_task_callback_t cb, void *user_data)
 {
    settings_t     *settings        = config_get_ptr();
-   retro_task_t       *task        = task_init();
-   save_task_state_t *state        = (save_task_state_t*)calloc(1, sizeof(*state));
+   retro_task_t *task = state_task_new();
+   save_task_state_t *state;
 
-   if (!task || !state)
-      goto error;
+   if (!task)
+   {
+      free(data);
+      return false;
+   }
+   state = (save_task_state_t*)task->state;
 
    strlcpy(state->path, path, sizeof(state->path));
    state->data                   = data;
@@ -2233,7 +2110,6 @@ static bool task_push_save_state(const char *path, void *data, size_t len,
       state->flags              |= SAVE_TASK_FLAG_MUTE;
 
    task->type                    = TASK_TYPE_BLOCKING;
-   task->state                   = state;
    task->handler                 = task_save_handler;
    task->callback                = save_state_cb;
    task->user_data               = user_data;
@@ -2250,30 +2126,12 @@ static bool task_push_save_state(const char *path, void *data, size_t len,
       save_state_tasks_pending++;
       return true;
    }
-   else
-   {
-      /* The hold is full. */
-      if (data)
-         free(data);
-      if (task->title)
-         task_free_title(task);
-      free(task);
-      free(state);
-   }
 
-   return false;
-
-error:
-   if (data)
-      free(data);
-   if (state)
-      free(state);
-   if (task)
-   {
-      if (task->title)
-         task_free_title(task);
-      free(task);
-   }
+   free(data);
+   free(state->fe_replay);
+   free(state->fe_cheevos);
+   task_free_title(task);
+   free(task);
    return false;
 }
 
@@ -2288,14 +2146,14 @@ static void content_load_and_save_state_cb(retro_task_t *task,
       void *user_data, const char *error)
 {
    load_task_data_t *load_data = (load_task_data_t*)task_data;
-   char                  *path;
+   const char            *path;
    void                  *data;
    size_t                 size;
    int                    slot;
    bool               autosave;
    retro_task_callback_t done_cb;
 
-   path     = strdup(load_data->path);
+   path     = load_data->path;
    data     = load_data->undo_data;
    size     = load_data->undo_size;
    slot     = load_data->state_slot;
@@ -2318,7 +2176,6 @@ static void content_load_and_save_state_cb(retro_task_t *task,
       done_cb(NULL, path, user_data, msg);
    }
 
-   free(path);
    state_tasks_release();
 }
 
@@ -2338,14 +2195,11 @@ static bool task_push_load_and_save_state(const char *path, void *data,
 {
    retro_task_t      *task        = NULL;
    settings_t        *settings    = config_get_ptr();
-   save_task_state_t *state       = (save_task_state_t*)
-      calloc(1, sizeof(*state));
+   save_task_state_t *state;
 
-   if (!state)
+   if (!(task = state_task_new()))
       goto error;
-
-   if (!(task = task_init()))
-      goto error;
+   state = (save_task_state_t*)task->state;
 
    strlcpy(state->path, path, sizeof(state->path));
    if (load_to_backup_buffer)
@@ -2368,7 +2222,6 @@ static bool task_push_load_and_save_state(const char *path, void *data,
    if (!settings->bools.notification_show_save_state)
       state->flags             |= SAVE_TASK_FLAG_MUTE;
 
-   task->state                  = state;
    task->type                   = TASK_TYPE_BLOCKING;
    task->handler                = task_load_handler;
    task->callback               = content_load_and_save_state_cb;
@@ -2413,7 +2266,6 @@ error:
          task_free_title(task);
       free(task);
    }
-   free(state);
    return false;
 }
 
@@ -2724,11 +2576,9 @@ bool content_load_state_notify(const char *path,
       goto error;
    }
 
-   task  = task_init();
-   state = (save_task_state_t*)calloc(1, sizeof(*state));
-
-   if (!task || !state)
+   if (!(task = state_task_new()))
       goto error;
+   state = (save_task_state_t*)task->state;
 
    strlcpy(state->path, path, sizeof(state->path));
    if (load_to_backup_buffer)
@@ -2746,7 +2596,6 @@ bool content_load_state_notify(const char *path,
       state->flags             |= SAVE_TASK_FLAG_MUTE;
 
    task->type                   = TASK_TYPE_BLOCKING;
-   task->state                  = state;
    task->handler                = task_load_handler;
    task->callback               = content_load_state_cb;
    task->user_data              = user_data;
@@ -2770,15 +2619,12 @@ bool content_load_state_notify(const char *path,
        * nothing else frees what it holds. */
       task_free_title(task);
       free(task);
-      free(state);
       return false;
    }
 
    return true;
 
 error:
-   if (state)
-      free(state);
    if (task)
       free(task);
 
@@ -2835,7 +2681,6 @@ static void state_tasks_discard_held(void)
          free(state->undo_data);
          free(state->fe_replay);
          free(state->fe_cheevos);
-         free(state);
       }
       task_free_title(task);
       free(task);

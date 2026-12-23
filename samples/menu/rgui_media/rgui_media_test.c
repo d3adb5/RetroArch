@@ -257,12 +257,47 @@ static bool media_music_art_ready(struct menu_state *menu_st)
 #endif
 #include "../texture_media/music_media_test.h"
 
+#include "../texture_media/archive_image_test.h"
+static uint32_t media_archive_picture(struct menu_state *menu_st)
+{
+   rgui_t *rgui = (rgui_t*)menu_st->userdata;
+   thumbnail_t *image = &rgui->fs_thumbnail;
+   uint32_t hash = 0;
+   if (!(rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL) || !image->is_valid) return 0;
+   if (native_gpu) return media_native_capture(&hash, -1) ? hash : 0;
+   return media_archive_hash(image->data, (size_t)VIDEO_SCALE_W(image->dims) * VIDEO_SCALE_H(image->dims) * 2);
+}
+
+/* Vary the clipped span and the checker origin on a padded surface. */
+static bool media_test_checker_fill(void)
+{
+   uint16_t pixels[7][12];
+   unsigned x, y, left, mask;
+   for (mask = 1; mask <= 2; mask++)
+      for (left = 0; left < 10; left++)
+      {
+         memset(pixels, 0, sizeof(pixels));
+         rgui_fill_rect(&pixels[0][0], 12, VIDEO_SCALE_PACK(10, 7),
+               left, 1, 12, 7, 1, 2, mask == 2);
+         for (y = 0; y < 7; y++)
+            for (x = 0; x < 12; x++)
+            {
+               unsigned expected = 0;
+               if (y && x >= left && x < 10)
+                  expected = ((x ^ y) & mask) ? 2 : 1;
+               if (pixels[y][x] != expected)
+                  return false;
+            }
+      }
+   return true;
+}
+
 int main(int argc, char **argv)
 {
    struct menu_state *menu_st;
    gfx_display_t *display;
    rgui_t *rgui;
-   file_list_t *list, *stack;
+   menu_rows_t *list, *stack;
    menu_entry_t *entry;
    settings_t *settings;
    char *rarch_argv[4];
@@ -286,6 +321,7 @@ int main(int argc, char **argv)
 #endif
    setvbuf(stdout, NULL, _IONBF, 0);
    if (argc != 3) return 2;
+   MEDIA_CHECK("checker fills preserve phase and padding", media_test_checker_fill());
    native_gpu=getenv("MEDIA_TEST_GPU")!=NULL;
    gpu_surface=getenv("MEDIA_TEST_GPU_SURFACE")!=NULL;
    if (gpu_surface && !native_gpu) return 2;
@@ -338,7 +374,29 @@ int main(int argc, char **argv)
    if (!entry) { main_exit(NULL); return 1; }
    MENU_ENTRY_INITIALIZE((*entry));
    settings = config_get_ptr();
+#ifdef HAVE_GFX_WIDGETS
+   {
+      unsigned dims = VIDEO_SCALE_PACK(1280, 720);
+      float saved = settings->floats.menu_scale_factor;
+      bool automatic = settings->bools.menu_widget_scale_auto;
+      float base;
+      settings->bools.menu_widget_scale_auto = true;
+      settings->floats.menu_scale_factor = 1.0f;
+      base = gfx_display_get_dpi_scale(disp_get_ptr(), settings, dims, true, false);
+      settings->floats.menu_scale_factor = 2.0f;
+      MEDIA_CHECK("automatic widget scale ignores menu multiplier",
+            gfx_display_get_dpi_scale(disp_get_ptr(), settings, dims, true, true) == base);
+      settings->floats.menu_scale_factor = saved;
+      settings->bools.menu_widget_scale_auto = automatic;
+   }
+#endif
    settings->bools.menu_rgui_inline_thumbnails = false;
+   if (getenv("MEDIA_TEST_ARCHIVE_IMAGES"))
+   {
+      MEDIA_CHECK("ZIP image navigation", media_archive_images(menu_st, argv[1], media_render, media_archive_picture));
+      goto cleanup;
+   }
+
    settings->bools.menu_thumbnail_preview_audio = getenv("MEDIA_TEST_MODAL_MODE") != NULL
       || getenv("MEDIA_TEST_AUDIO_TRACKS") != NULL;
 #ifdef MEDIA_TEST_MUSIC
@@ -505,7 +563,26 @@ int main(int argc, char **argv)
       MEDIA_CHECK("menu toggle dismisses internal view", command_event(CMD_EVENT_MENU_TOGGLE, NULL));
       MEDIA_CHECK("menu toggle reveals the browser", !media_folder_shown(rgui)
             && (menu_st->flags & MENU_ST_FLAG_ALIVE));
-      MEDIA_CHECK("ordinary menu retains toggle behavior", !menu_driver_dismiss_fullscreen());
+      if (rgui->media.settings_open)
+      {
+         /* What is shown has shaders to offer: the toggle opened them,
+          * and takes them away again for what was shown. */
+         unsigned frame;
+         MEDIA_CHECK("menu toggle returns from the shader options",
+               menu_driver_dismiss_fullscreen());
+         for (frame = 0; frame < 120 && !media_folder_shown(rgui); frame++)
+         {
+            task_queue_check();
+            menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),
+                  config_get_ptr(), MENU_ACTION_NOOP, cpu_features_get_time_usec());
+            media_render(menu_st);
+         }
+         MEDIA_CHECK("the view is back once its shader options are left",
+               media_folder_shown(rgui) && !rgui->media.settings_open
+               && (menu_st->flags & MENU_ST_FLAG_ALIVE));
+      }
+      else
+         MEDIA_CHECK("ordinary menu retains toggle behavior", !menu_driver_dismiss_fullscreen());
       MEDIA_CHECK("cancellation and stale startup acknowledgements stay isolated",
             media_startup_cancellation_check(menu_st, argv[1], startup_token));
       goto cleanup;
@@ -513,14 +590,14 @@ int main(int argc, char **argv)
    list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    stack = MENU_LIST_GET(menu_st->entries.list, 0);
    fill_pathname_basedir(directory, argv[1], sizeof(directory));
-   file_list_clear(list); file_list_clear(stack);
+   menu_rows_clear(list); menu_rows_clear(stack);
    MEDIA_CHECK("file-browser stack installed", menu_entries_append(stack, directory,
          MENU_ENUM_LABEL_FAVORITES_STR, MENU_ENUM_LABEL_FAVORITES,
          FILE_TYPE_DIRECTORY, 0, 0, NULL));
    if (folder)
       MEDIA_CHECK("folder movies installed", media_folder_install(menu_st, list, directory, argv[1]));
    else
-      MEDIA_CHECK("movie entry installed", file_list_append(list, path_basename(argv[1]),
+      MEDIA_CHECK("movie entry installed", menu_rows_append(list, path_basename(argv[1]),
             "", FILE_TYPE_MOVIE, 0, 0));
    menu_st->selection_ptr = folder ? 1 : 0; menu_st->current_time_us = native_gpu?cpu_features_get_time_usec():1000000;
    rgui->flags &= ~(RGUI_FLAG_IS_PLAYLIST | RGUI_FLAG_IS_EXPLORE_LIST | RGUI_FLAG_IS_QUICK_MENU);

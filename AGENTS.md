@@ -120,6 +120,15 @@ writing the code:
   no proof. `tools/win_macro_names_check.py` covers `small`, `hyper`,
   `near` and `far`. To check a file by hand, compile it with
   `-Dsmall=char -Dhyper=__int64 -Dnear= -Dfar=`.
+- Reserve Qt's `slots`, `signals` and `emit` in headers reachable from
+  the Qt companion, including transitive C headers. Macros expand even
+  after `.` and `->`. Use descriptive names such as `notice_entries`
+  and update every consumer, including test harnesses. Never undefine
+  Qt keywords or change include order to hide a collision.
+  Before pushing shared header changes, run `sh tools/qt_keyword_check.sh`
+  from the repository root with a C++ compiler. This checks the companion
+  include chain without Qt. Also compile `ui_qt.cpp` and `ui_qt_widgets.cpp`
+  in a Qt-enabled build when available. Report any skipped checks.
 - The griffin builds (MSVC, UWP and most consoles) compile almost every
   .c file as one translation unit through `griffin/griffin.c`. So
   file-scope `static` names must be unique across all the files griffin
@@ -141,6 +150,40 @@ writing the code:
   `Shaders.metal`, for example. Before adding an `#include` to such a
   file, run `tools/ci_local.py which` on it and run the samples it
   lists.
+
+### Legacy compilers and optimization safety
+
+- Preserve the fallback paths for GCC 2.x and Visual C++ 2005 (VC8).
+  Gate compiler-specific attributes, intrinsics and pragmas on verified
+  support. Nest feature probes such as `__has_attribute(...)` inside a
+  separate guard so older preprocessors never parse an unknown operator.
+  Keep a portable implementation for compilers without the optimization.
+- Treat new warnings as regressions. Check signedness after integer
+  promotion, const qualifiers at API boundaries, initialization and
+  unused helpers in builds where features are off. Fix the cause without
+  globally disabling diagnostics or discarding const from read-only data.
+- VC8 Griffin treats C4018 and C4090 as errors. Match both branches of a
+  conditional loop bound to the counter type. For a mutable callback
+  context that walks read-only data, pass a cursor struct instead of
+  converting a pointer to a pointer-to-const to void *. MinGW and Clang
+  can accept both mistakes. Run `python3 tools/msvc2005_types_check.py`
+  on Linux with Clang for file watch or menu button changes. When fixing
+  another VC8-only diagnostic, show the regression check fails before
+  the fix and passes afterwards.
+- For shared headers, identify all consuming translation units and check
+  the affected C, C++ (including Qt) and Griffin configurations. Compile
+  optimized release objects as well as running syntax checks. Debug and
+  syntax-only builds skip optimizer paths that can fail in release builds.
+- For VC8 C1001, try simplifying the affected code first. If a workaround
+  is needed, guard it with `defined(_MSC_VER) && _MSC_VER == 1400`, limit
+  `#pragma optimize("", off)` to the affected function and restore the
+  command-line options immediately afterwards with `#pragma optimize("", on)`.
+  Document the failing compiler and build flags beside the workaround.
+- Add a regression check where practical. After pushing, check the affected
+  GitHub Actions and GitLab jobs on a revision containing the fix. For VC8,
+  check `build-retroarch-windows-msvc05-i686` on GitLab. Report missing
+  toolchains and pending or cancelled jobs. Confirm a platform-specific
+  fix only after the affected toolchain passes.
 
 ## File layout
 
@@ -187,6 +230,23 @@ Keep commit messages concise and focused.
 Adding or modifying a menu option commonly requires changes in several parts of the codebase.
 
 Do not assume that a menu option can be implemented by modifying only the file where it is displayed.
+
+### Setting descriptors and display lists
+
+For a `MENU_ENUM_LABEL_*` row paired with `PARSE_ONLY_*` in
+`menu/menu_displaylist.c`, keep the corresponding setting identifier
+visible in `menu/menu_setting.c` or `settings/settings_def_*.h`.
+`tools/displaylist_setting_check.py` reads source text before macro
+expansion. Pass the full label (for example,
+`MENU_ENUM_LABEL_CHEAT_SEARCH_LT`) to a descriptor macro instead of
+assembling it from a prefix and `LT` with `##`. A complete settings
+key such as `CHEAT_SEARCH_LT` also works in a settings definition.
+
+After changing these rows or macros, run
+`python3 tools/displaylist_setting_check.py` from the repository root.
+When adding or changing the check, run it on the current merged tree
+as well as running `--selftest`. The self-test uses synthetic rows
+and cannot catch a mismatch with existing descriptors.
 
 ### Before adding a menu option:
 
@@ -293,6 +353,10 @@ If a change touches code already covered by the GitHub CI workflow regression te
 - Do not present a change while any of those tests fail.
 - A workflow construct `ci_local.py` cannot read fails `tools/ci_local.py selftest`, which CI runs; extend the script in the same change.
 - A job's Ubuntu packages go in its `APT_PKGS` and are installed once, through `.github/workflows/scripts/apt-install.sh` and its cache steps; `tools/ci_apt_check.py` fails any other `apt-get` in a runner job.
+
+### Flaky or slow tests
+
+- A test that fails now and then, or takes long enough to hold up the work, is fixed, not rerun: stop retrying it and make it deterministic and fast (a virtual or injected clock in place of real sleeps, a handshake in place of a timed wait, smaller fixtures), in its own commit with the reason in the message.
 
 ### Adding or changing a regression test
 

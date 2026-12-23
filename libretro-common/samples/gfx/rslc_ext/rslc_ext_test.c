@@ -358,6 +358,38 @@ static const char fs_shapes[] =
    "   col = a + b + e + f + vec4(u) + vec4(l, float(c.x), float(w + d.z));\n"
    "}\n";
 
+/* The same shapes as Direct3D has them: an integer texture is loaded,
+ * not sampled. */
+static const char fs_shapes_d3d[] =
+   "#version 450\n"
+   "layout(set = 1, binding = 0) uniform sampler1D s1;\n"
+   "layout(set = 1, binding = 1) uniform sampler3D s3;\n"
+   "layout(set = 1, binding = 2) uniform samplerCube sc;\n"
+   "layout(set = 1, binding = 3) uniform samplerCubeArray sca;\n"
+   "layout(set = 1, binding = 4) uniform usampler1D u1;\n"
+   "layout(set = 1, binding = 5) uniform sampler2DArray sa;\n"
+   "layout(location = 0) in vec4 uv;\n"
+   "layout(location = 0) out vec4 col;\n"
+   "void main()\n"
+   "{\n"
+   "   int  w  = textureSize(s1, 0) + textureQueryLevels(s1) + textureQueryLevels(sa);\n"
+   "   ivec3 d = textureSize(s3, 1) + textureSize(sca, 0);\n"
+   "   ivec2 c = textureSize(sc, 0);\n"
+   "   vec4 a  = texture(s1, uv.x) + texture(s1, uv.x, 0.5) + textureLod(s1, uv.x, 1.0)\n"
+   "           + textureOffset(s1, uv.x, 1) + textureLodOffset(s1, uv.x, 0.0, -1)\n"
+   "           + textureGrad(s1, uv.x, 0.1, 0.2) + texelFetch(s1, w - 1, 0);\n"
+   "   vec4 b  = texture(s3, uv.xyz) + textureLod(s3, uv.xyz, 2.0) + textureOffset(s3, uv.xyz, ivec3(1, 0, -1))\n"
+   "           + textureGrad(s3, uv.xyz, vec3(0.1), vec3(0.2)) + texelFetch(s3, d - 1, 0);\n"
+   "   vec4 e  = texture(sc, uv.xyz) + textureLod(sc, uv.xyz, 1.0) + textureGather(sc, uv.xyz, 2)\n"
+   "           + texture(sca, uv) + textureLod(sca, uv, 0.5) + textureGather(sca, uv)\n"
+   "           + textureGrad(sca, uv, vec3(0.1), vec3(0.2));\n"
+   "   vec4 f  = textureOffset(sa, uv.xyz, ivec2(1, 1)) + textureLodOffset(sa, uv.xyz, 1.0, ivec2(-1, 0))\n"
+   "           + textureGrad(sa, uv.xyz, vec2(0.1), vec2(0.2)) + textureGather(sa, uv.xyz, 1);\n"
+   "   vec2 l  = textureQueryLod(s1, uv.x) + textureQueryLod(s3, uv.xyz) + textureQueryLod(sa, uv.xy);\n"
+   "   uvec4 u = texelFetch(u1, 1, 0) + texelFetch(u1, 0, 0);\n"
+   "   col = a + b + e + f + vec4(u) + vec4(l, float(c.x), float(w + d.z));\n"
+   "}\n";
+
 static const char fs_shadow[] =
    "#version 450\n"
    "layout(set = 1, binding = 0) uniform sampler1DShadow h1;\n"
@@ -379,6 +411,63 @@ static const char fs_shadow[] =
    "   vec4  g = textureGather(h2, uv.xy, uv.z) + textureGather(ha, uv.xyz, uv.w) + textureGather(hr, uv, 0.5);\n"
    "   ivec3 s = textureSize(hr, 0) + ivec3(textureSize(h2, 0), textureSize(h1, 0));\n"
    "   col = vec4(a, b, c, d) + g + vec4(s, 0.0);\n"
+   "}\n";
+
+/* The compared lookups Direct3D bytecode has a form of: the implicit
+ * level, a constant level zero, a constant offset; one reference per
+ * lookup, the coordinate's last component */
+static const char fs_shadow_dx[] =
+   "#version 450\n"
+   "layout(set = 1, binding = 0) uniform sampler1DShadow h1;\n"
+   "layout(set = 1, binding = 1) uniform sampler2DShadow h2;\n"
+   "layout(set = 1, binding = 2) uniform sampler2DArrayShadow ha;\n"
+   "layout(set = 1, binding = 3) uniform samplerCubeShadow hc;\n"
+   "layout(location = 0) in vec4 uv;\n"
+   "layout(location = 0) out vec4 col;\n"
+   "void main()\n"
+   "{\n"
+   "   float a = texture(h1, uv.xyz) + textureOffset(h1, uv.xyz, 1);\n"
+   "   float b = texture(h2, uv.xyz) + textureLod(h2, uv.xyz, 0.0)\n"
+   "           + textureOffset(h2, uv.xyz, ivec2(1, -1)) + textureLodOffset(h2, uv.xyz, 0.0, ivec2(1, 0));\n"
+   "   float c = texture(ha, uv) + textureOffset(ha, uv, ivec2(0, 1));\n"
+   "   float d = texture(hc, uv);\n"
+   "   ivec3 s = ivec3(textureSize(h2, 0), textureSize(h1, 0));\n"
+   "   col = vec4(a, b, c, d) + vec4(s, 0.0);\n"
+   "}\n";
+
+/* What a renderer's generated stages ask of Direct3D bytecode beyond
+ * the samplers: the signed packs, a multisampled texture's count, and an
+ * input array indexed with a value */
+static const char fs_dx_more[] =
+   "#version 450\n"
+   "layout(set = 0, binding = 0) uniform sampler2DMS tex;\n"
+   "layout(push_constant) uniform push { uint which; };\n"
+   "layout(location = 0) in vec4 in_regs[4];\n"
+   "layout(location = 0) out vec4 col;\n"
+   "void main()\n"
+   "{\n"
+   "   vec4 r1 = in_regs[which] + in_regs[1];\n"
+   "   vec4 a  = vec4(uintBitsToFloat(packSnorm4x8(r1))) + unpackSnorm4x8(floatBitsToUint(r1.x));\n"
+   "   vec2 b  = unpackSnorm2x16(packSnorm2x16(r1.xy));\n"
+   "   col = a + vec4(b, float(textureSamples(tex)), 1.0);\n"
+   "}\n";
+
+/* Six clip distances, in two registers, and a position made invariant
+ * after its declaration */
+static const char vs_dx_clip6[] =
+   "#version 450\n"
+   "layout(location = 0) in vec4 pos;\n"
+   "layout(location = 1) in vec4 planes[6];\n"
+   "invariant gl_Position;\n"
+   "void main()\n"
+   "{\n"
+   "   gl_Position = pos * 2.0 + pos;\n"
+   "   gl_ClipDistance[0] = dot(pos, planes[0]);\n"
+   "   gl_ClipDistance[1] = dot(pos, planes[1]);\n"
+   "   gl_ClipDistance[2] = dot(pos, planes[2]);\n"
+   "   gl_ClipDistance[3] = dot(pos, planes[3]);\n"
+   "   gl_ClipDistance[4] = dot(pos, planes[4]);\n"
+   "   gl_ClipDistance[5] = dot(pos, planes[5]);\n"
    "}\n";
 
 /* A vertex stage that redeclares its gl_PerVertex and asks, through
@@ -472,6 +561,107 @@ static const char cs_decode[] =
    "   if (all(lessThan(coords, u_dst_size)))\n"
    "      imageStore(output_image, ivec3(ivec2(coords), 0),\n"
    "                 vec4(unpackUnorm4x8(shared_temp[group].x).rgb, 1.0));\n"
+   "}\n";
+
+/* Members of a block's struct read in every field, under && and ?:,
+ * among loops and declarations: the bytecode's walks over an expression
+ * take a member's field for no node. */
+static const char fs_members[] =
+   "#version 450\n"
+   "struct S {\n"
+   "   float f0;\n"
+   "   float f1;\n"
+   "   float f2;\n"
+   "   float f3;\n"
+   "   float f4;\n"
+   "   float f5;\n"
+   "   float f6;\n"
+   "   float f7;\n"
+   "   float f8;\n"
+   "   float f9;\n"
+   "   float f10;\n"
+   "   float f11;\n"
+   "   float f12;\n"
+   "   float f13;\n"
+   "   float f14;\n"
+   "   float f15;\n"
+   "   float f16;\n"
+   "   float f17;\n"
+   "   float f18;\n"
+   "   float f19;\n"
+   "   float f20;\n"
+   "   float f21;\n"
+   "   float f22;\n"
+   "   float f23;\n"
+   "};\n"
+   "layout(std140, set = 0, binding = 1) uniform UB { S ub; };\n"
+   "layout(location = 0) out vec4 col;\n"
+   "void main()\n"
+   "{\n"
+   "   float acc = 0.0;\n"
+   "   for (int i0 = 0; i0 < 2; i0++) {\n"
+   "      float d0 = ub.f0; if (d0 > 0.0 && ub.f0 < ub.f0) acc += ub.f0 > 0.5 ? ub.f0 : d0; }\n"
+   "   for (int i1 = 0; i1 < 2; i1++) {\n"
+   "      float d1 = ub.f1; if (d1 > 0.0 && ub.f7 < ub.f13) acc += ub.f5 > 0.5 ? ub.f11 : d1; }\n"
+   "   for (int i2 = 0; i2 < 2; i2++) {\n"
+   "      float d2 = ub.f2; if (d2 > 0.0 && ub.f14 < ub.f2) acc += ub.f10 > 0.5 ? ub.f22 : d2; }\n"
+   "   for (int i3 = 0; i3 < 2; i3++) {\n"
+   "      float d3 = ub.f3; if (d3 > 0.0 && ub.f21 < ub.f15) acc += ub.f15 > 0.5 ? ub.f9 : d3; }\n"
+   "   for (int i4 = 0; i4 < 2; i4++) {\n"
+   "      float d4 = ub.f4; if (d4 > 0.0 && ub.f4 < ub.f4) acc += ub.f20 > 0.5 ? ub.f20 : d4; }\n"
+   "   for (int i5 = 0; i5 < 2; i5++) {\n"
+   "      float d5 = ub.f5; if (d5 > 0.0 && ub.f11 < ub.f17) acc += ub.f1 > 0.5 ? ub.f7 : d5; }\n"
+   "   for (int i6 = 0; i6 < 2; i6++) {\n"
+   "      float d6 = ub.f6; if (d6 > 0.0 && ub.f18 < ub.f6) acc += ub.f6 > 0.5 ? ub.f18 : d6; }\n"
+   "   for (int i7 = 0; i7 < 2; i7++) {\n"
+   "      float d7 = ub.f7; if (d7 > 0.0 && ub.f1 < ub.f19) acc += ub.f11 > 0.5 ? ub.f5 : d7; }\n"
+   "   for (int i8 = 0; i8 < 2; i8++) {\n"
+   "      float d8 = ub.f8; if (d8 > 0.0 && ub.f8 < ub.f8) acc += ub.f16 > 0.5 ? ub.f16 : d8; }\n"
+   "   for (int i9 = 0; i9 < 2; i9++) {\n"
+   "      float d9 = ub.f9; if (d9 > 0.0 && ub.f15 < ub.f21) acc += ub.f21 > 0.5 ? ub.f3 : d9; }\n"
+   "   for (int i10 = 0; i10 < 2; i10++) {\n"
+   "      float d10 = ub.f10;\n"
+   "      if (d10 > 0.0 && ub.f22 < ub.f10) acc += ub.f2 > 0.5 ? ub.f14 : d10; }\n"
+   "   for (int i11 = 0; i11 < 2; i11++) {\n"
+   "      float d11 = ub.f11;\n"
+   "      if (d11 > 0.0 && ub.f5 < ub.f23) acc += ub.f7 > 0.5 ? ub.f1 : d11; }\n"
+   "   for (int i12 = 0; i12 < 2; i12++) {\n"
+   "      float d12 = ub.f12;\n"
+   "      if (d12 > 0.0 && ub.f12 < ub.f12) acc += ub.f12 > 0.5 ? ub.f12 : d12; }\n"
+   "   for (int i13 = 0; i13 < 2; i13++) {\n"
+   "      float d13 = ub.f13;\n"
+   "      if (d13 > 0.0 && ub.f19 < ub.f1) acc += ub.f17 > 0.5 ? ub.f23 : d13; }\n"
+   "   for (int i14 = 0; i14 < 2; i14++) {\n"
+   "      float d14 = ub.f14;\n"
+   "      if (d14 > 0.0 && ub.f2 < ub.f14) acc += ub.f22 > 0.5 ? ub.f10 : d14; }\n"
+   "   for (int i15 = 0; i15 < 2; i15++) {\n"
+   "      float d15 = ub.f15;\n"
+   "      if (d15 > 0.0 && ub.f9 < ub.f3) acc += ub.f3 > 0.5 ? ub.f21 : d15; }\n"
+   "   for (int i16 = 0; i16 < 2; i16++) {\n"
+   "      float d16 = ub.f16;\n"
+   "      if (d16 > 0.0 && ub.f16 < ub.f16) acc += ub.f8 > 0.5 ? ub.f8 : d16; }\n"
+   "   for (int i17 = 0; i17 < 2; i17++) {\n"
+   "      float d17 = ub.f17;\n"
+   "      if (d17 > 0.0 && ub.f23 < ub.f5) acc += ub.f13 > 0.5 ? ub.f19 : d17; }\n"
+   "   for (int i18 = 0; i18 < 2; i18++) {\n"
+   "      float d18 = ub.f18;\n"
+   "      if (d18 > 0.0 && ub.f6 < ub.f18) acc += ub.f18 > 0.5 ? ub.f6 : d18; }\n"
+   "   for (int i19 = 0; i19 < 2; i19++) {\n"
+   "      float d19 = ub.f19;\n"
+   "      if (d19 > 0.0 && ub.f13 < ub.f7) acc += ub.f23 > 0.5 ? ub.f17 : d19; }\n"
+   "   for (int i20 = 0; i20 < 2; i20++) {\n"
+   "      float d20 = ub.f20;\n"
+   "      if (d20 > 0.0 && ub.f20 < ub.f20) acc += ub.f4 > 0.5 ? ub.f4 : d20; }\n"
+   "   for (int i21 = 0; i21 < 2; i21++) {\n"
+   "      float d21 = ub.f21;\n"
+   "      if (d21 > 0.0 && ub.f3 < ub.f9) acc += ub.f9 > 0.5 ? ub.f15 : d21; }\n"
+   "   for (int i22 = 0; i22 < 2; i22++) {\n"
+   "      float d22 = ub.f22;\n"
+   "      if (d22 > 0.0 && ub.f10 < ub.f22) acc += ub.f14 > 0.5 ? ub.f2 : d22; }\n"
+   "   for (int i23 = 0; i23 < 2; i23++) {\n"
+   "      float d23 = ub.f23;\n"
+   "      if (d23 > 0.0 && ub.f17 < ub.f11) acc += ub.f19 > 0.5 ? ub.f13 : d23; }\n"
+   "   col = vec4(acc);\n"
    "}\n";
 
 /* The bounding box: a coherent storage buffer, kept by atomics. */
@@ -764,6 +954,13 @@ static const char fs_old_version[] =
 
 static enum rslc_stage cur_stage = RSLC_STAGE_FRAGMENT;
 
+/* A little-endian word at any byte offset. */
+static uint32_t le32(const uint8_t *p)
+{
+   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16)
+      | ((uint32_t)p[3] << 24);
+}
+
 static bool compile(const char *src, enum rslc_dst dst, unsigned version,
       struct rslc_opts *opts, struct rslc_result *res, char *err, size_t err_cap)
 {
@@ -910,6 +1107,22 @@ static unsigned count_op(const uint32_t *w, size_t n, uint32_t op, size_t *at)
       i += len;
    }
    return k;
+}
+
+/* A DXIL container as Direct3D takes it: its own byte count. */
+static void write_dxil(const char *dir, const char *name, const struct rslc_result *res)
+{
+   char  path[1024];
+   FILE *f;
+   if (!dir || strlen(dir) + strlen(name) + 7 > sizeof(path))
+      return;
+   sprintf(path, "%s/%s.dxil", dir, name);
+   f = fopen(path, "wb");
+   CHECK(f != NULL);
+   if (!f)
+      return;
+   CHECK(fwrite(res->spirv, 1, res->spirv[6], f) == res->spirv[6]);
+   fclose(f);
 }
 
 static void write_spirv(const char *dir, const char *name, const struct rslc_result *res)
@@ -1441,7 +1654,23 @@ int main(int argc, char **argv)
          { "wide_line", gs_wide_line, RSLC_STAGE_GEOMETRY, 2 },
          { "passthrough", gs_passthrough, RSLC_STAGE_GEOMETRY, 2 },
          { "layer_frag", fs_layer, RSLC_STAGE_FRAGMENT, 0 },
-         { "inline", fs_inline, RSLC_STAGE_FRAGMENT, 0 }
+         { "inline", fs_inline, RSLC_STAGE_FRAGMENT, 0 },
+         /* the other sampler shapes, the compared lookups, a
+          * multisampled texture read a sample at a time, a block member
+          * at its stated offset and the stencil reference */
+         { "shapes", fs_shapes, RSLC_STAGE_FRAGMENT, 0 },
+         { "shapes_d3d", fs_shapes_d3d, RSLC_STAGE_FRAGMENT, 0 },
+         { "shadow_dx", fs_shadow_dx, RSLC_STAGE_FRAGMENT, 0 },
+         { "fs_resolve_ms", fs_resolve_ms, RSLC_STAGE_FRAGMENT, 0 },
+         { "member_offset", fs_member_offset, RSLC_STAGE_FRAGMENT, 0 },
+         { "stencil_export", fs_stencil_export, RSLC_STAGE_FRAGMENT, 0 },
+         /* a uniform block's last member of unstated length, the signed
+          * packs, textureSamples, an input array indexed with a value,
+          * six clip distances and an invariant position */
+         { "unsized_uniform", vs_unsized_uniform, RSLC_STAGE_VERTEX, 1 },
+         { "dx_more", fs_dx_more, RSLC_STAGE_FRAGMENT, 0 },
+         { "dx_clip6", vs_dx_clip6, RSLC_STAGE_VERTEX, 1 },
+         { "members", fs_members, RSLC_STAGE_FRAGMENT, 0 }
       };
       unsigned i;
       for (i = 0; i < sizeof(dx) / sizeof(dx[0]); i++)
@@ -1471,15 +1700,48 @@ int main(int argc, char **argv)
             {
                const uint32_t *t = r.spirv + shex / 4 + 2;
                uint32_t words = t[1], k = 2;
+               unsigned big_cb = 0, flags_seen = 0;
                while (k < words)
                {
                   uint32_t op = t[k] & 0x7ffu;
                   uint32_t len = op == 53 ? t[k + 1] : (t[k] >> 24) & 0x7fu;
                   CHECK(op != 4 && op != 44);
+                  /* dcl_constantbuffer cb[4096]: a block ending in an
+                   * array of unstated length */
+                  if (op == 89 && t[k + 3] == 4096)
+                     big_cb++;
+                  /* dcl_globalFlags: refactoring allowed (bit 11) unless
+                   * an output is invariant */
+                  if (op == 106)
+                  {
+                     flags_seen++;
+                     CHECK(!(t[k] & (1u << 11)) == (dx[i].src == vs_dx_clip6));
+                  }
                   if (!len)
                      break;
                   k += len;
                }
+               CHECK(flags_seen == 1);
+               CHECK(big_cb == (dx[i].src == vs_unsized_uniform ? 2u : 0u));
+            }
+            if (dx[i].src == vs_dx_clip6)
+            {
+               /* the output signature: SV_ClipDistance 0 with four
+                * components and 1 with two */
+               const uint32_t *sg = r.spirv + r.spirv[9] / 4 + 2;
+               uint32_t ne = sg[0], q;
+               unsigned clips = 0;
+               for (q = 0; q < ne; q++)
+               {
+                  const uint32_t *el = sg + 2 + q * 6;
+                  const char *nm = (const char*)sg + el[0];
+                  if (!strcmp(nm, "SV_ClipDistance"))
+                  {
+                     CHECK((el[1] == 0 && (el[5] & 0xffu) == 0xfu) || (el[1] == 1 && (el[5] & 0xffu) == 0x3u));
+                     clips++;
+                  }
+               }
+               CHECK(clips == 2);
             }
             {
                char file[64];
@@ -1500,6 +1762,41 @@ int main(int argc, char **argv)
             }
             rslc_result_free(&r, &o);
          }
+         /* the same stage as DXIL: the container Direct3D 12 takes, of
+          * every stage but an integer texture sampled through a sampler,
+          * which Direct3D does not do; written out for the validator */
+         {
+            memset(&r, 0, sizeof(r));
+            CHECK(compile(dx[i].src, RSLC_DST_DXIL, 60, &o, &r, err, sizeof(err))
+                  || (dx[i].src == fs_shapes && strstr(err, "texture of integers")));
+            if (err[0] && !strstr(err, "texture of integers"))
+               fprintf(stderr, "%s dxil: %s\n", dx[i].name, err);
+            if (r.blob)
+               write_dxil(dir, dx[i].name, &r);
+            if (r.blob)
+            {
+               static const char *const tags[5] = { "SFI0", "ISG1", "OSG1", "PSV0", "DXIL" };
+               const uint8_t *b = (const uint8_t*)r.spirv;
+               uint32_t total = r.spirv[6], k, at;
+               CHECK(!memcmp(b, "DXBC", 4) && r.spirv[5] == 1 && (total + 3) / 4 == r.spirv_len);
+               CHECK(r.spirv[7] == 5);
+               for (k = 0; k < 5 && r.spirv[7] == 5; k++)
+                  CHECK(r.spirv[8 + k] + 8 <= total && !memcmp(b + r.spirv[8 + k], tags[k], 4));
+               if (r.spirv[7] == 5 && r.spirv[12] + 32 <= total)
+               {
+                  /* the program: its stage and model, its length, the
+                   * bitcode where it says, of the length it says */
+                  /* the parts are not padded: read at byte offsets */
+                  at = r.spirv[12] + 8;
+                  CHECK(le32(b + at) == ((dx[i].prog << 16) | 0x60u));
+                  CHECK(le32(b + at + 4) * 4 == le32(b + at - 4));
+                  CHECK(le32(b + at + 8) == 0x4C495844u && le32(b + at + 12) == 0x100);
+                  CHECK(le32(b + at + 16) == 16 && le32(b + at + 20) + 24 == le32(b + at - 4));
+                  CHECK(le32(b + at + 24) == 0xDEC04342u);
+               }
+               rslc_result_free(&r, &o);
+            }
+         }
       }
       /* what Direct3D bytecode has no form of */
       cur_stage = RSLC_STAGE_FRAGMENT;
@@ -1511,6 +1808,166 @@ int main(int argc, char **argv)
          CHECK(!compile(fs_subgroup, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
          /* a pixel stage reads the layer, never writes it */
          CHECK(!compile(fs_layer_write, RSLC_DST_SPIRV, 0, &o, &r, err, sizeof(err)));
+         /* a compared lookup at a level, with a bias or with gradients,
+          * and a compared gather */
+         CHECK(!compile(fs_shadow, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
+         CHECK(strstr(err, "compared") != NULL);
+         /* the stencil reference is shader model 5's, an array of cube
+          * maps 4.1's */
+         CHECK(!compile(fs_stencil_export, RSLC_DST_DXBC, 41, &o, &r, err, sizeof(err)));
+         CHECK(strstr(err, "shader model 5") != NULL);
+         CHECK(!compile(fs_shapes, RSLC_DST_DXBC, 40, &o, &r, err, sizeof(err)));
+         CHECK(strstr(err, "shader model 4.1") != NULL);
+         CHECK(!compile(fs_dx_more, RSLC_DST_DXBC, 40, &o, &r, err, sizeof(err)));
+         CHECK(strstr(err, "shader model 4.1") != NULL);
+
+         /* Registers by location: a vertex stage writing three varyings
+          * (declared 15, 0, 3), its position and five clip distances, and
+          * a fragment stage that reads one of the varyings, its position
+          * and its facing, meet register for register */
+         {
+            static const char vs_link[] =
+               "#version 450\n"
+               "layout(location = 0) in vec4 pos;\n"
+               "layout(location = 15) out vec4 v15;\n"
+               "layout(location = 0) out vec2 v0;\n"
+               "layout(location = 3) flat out ivec3 v3;\n"
+               "void main()\n"
+               "{\n"
+               "   gl_Position = pos;\n"
+               "   v15 = pos; v0 = pos.xy; v3 = ivec3(pos.xyz);\n"
+               "   gl_ClipDistance[0] = pos.x; gl_ClipDistance[1] = pos.y; gl_ClipDistance[2] = pos.z;\n"
+               "   gl_ClipDistance[3] = pos.w; gl_ClipDistance[4] = pos.x;\n"
+               "}\n";
+            static const char fs_link[] =
+               "#version 450\n"
+               "layout(location = 3) flat in ivec3 v3;\n"
+               "layout(location = 0) out vec4 col;\n"
+               "void main()\n"
+               "{\n"
+               "   col = vec4(v3, 1.0) + gl_FragCoord + (gl_FrontFacing ? 1.0 : 0.0);\n"
+               "}\n";
+            unsigned pass;
+            for (pass = 0; pass < 2; pass++)
+            {
+               unsigned found = 0;
+               cur_stage = pass ? RSLC_STAGE_FRAGMENT : RSLC_STAGE_VERTEX;
+               memset(&r, 0, sizeof(r));
+               memset(&o, 0, sizeof(o));
+               o.dst     = RSLC_DST_DXBC;
+               o.version = 50;
+               o.err     = err;
+               o.err_cap = sizeof(err);
+               o.dx_link_by_location = true;
+               err[0]    = 0;
+               CHECK(rslc_compile(pass ? fs_link : vs_link, strlen(pass ? fs_link : vs_link), cur_stage, &o, &r));
+               if (err[0])
+                  fprintf(stderr, "link %u: %s\n", pass, err);
+               if (r.blob)
+               {
+                  const uint8_t *b  = (const uint8_t*)r.spirv;
+                  /* the vertex stage's outputs, the fragment stage's inputs */
+                  const uint32_t *sg = r.spirv + r.spirv[pass ? 8 : 9] / 4 + 2;
+                  uint32_t ne = sg[0], q;
+                  for (q = 0; q < ne; q++)
+                  {
+                     const uint32_t *el = sg + 2 + q * 6;
+                     const char *nm = (const char*)sg + el[0];
+                     uint32_t reg = el[4];
+                     if (!strcmp(nm, "TEXCOORD"))
+                     {
+                        CHECK(reg == el[1]);
+                        found++;
+                     }
+                     else if (!strcmp(nm, "SV_Position"))
+                     {
+                        CHECK(reg == 20);
+                        found += 16;
+                     }
+                     else if (!strcmp(nm, "SV_ClipDistance"))
+                     {
+                        CHECK(reg == 21 + el[1]);
+                        found += 64;
+                     }
+                     else if (!strcmp(nm, "SV_IsFrontFace"))
+                     {
+                        CHECK(reg >= 26);
+                        found += 256;
+                     }
+                  }
+                  CHECK(found == (pass ? 1u + 16u + 256u : 3u + 16u + 128u));
+                  (void)b;
+                  {
+                     FILE *f = fopen(pass ? "obj/link_fs.dxbc" : "obj/link_vs.dxbc", "wb");
+                     if (f)
+                     {
+                        fwrite(r.spirv, 4, r.spirv_len, f);
+                        fclose(f);
+                     }
+                  }
+               }
+               rslc_result_free(&r, &o);
+            }
+            /* A uniform block that says std430 is laid out so: the float
+             * after an array of three floats is at byte 12, the fourth
+             * component of the block's first register, where std140
+             * (sixteen bytes an element) has it at byte 48, the fourth
+             * register */
+            {
+               static const char fs_std430[] =
+                  "#version 450\n"
+                  "layout(std430, set = 0, binding = 2) uniform U { float t[3]; float d; };\n"
+                  "layout(std140, set = 0, binding = 3) uniform V { float t2[3]; float d2; };\n"
+                  "layout(location = 0) out vec4 col;\n"
+                  "void main() { col = vec4(d, d2, 0.0, 1.0); }\n";
+               cur_stage = RSLC_STAGE_FRAGMENT;
+               memset(&r, 0, sizeof(r));
+               CHECK(compile(fs_std430, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
+               if (r.blob)
+               {
+                  const uint32_t *t = r.spirv + r.spirv[10] / 4 + 2;
+                  uint32_t words = t[1], k;
+                  unsigned u_first = 0, u_other = 0, v_fourth = 0, v_other = 0;
+                  /* a constant buffer operand: its token, the buffer, the register */
+                  for (k = 2; k + 2 < words; k++)
+                     if (((t[k] >> 12) & 0xffu) == 8 && ((t[k] >> 20) & 3u) == 2 && (t[k + 1] == 2 || t[k + 1] == 3))
+                     {
+                        /* past the declarations, which name the buffer's length */
+                        if ((t[k - 1] & 0x7ffu) == 89)
+                           continue;
+                        if (t[k + 1] == 2)
+                        {
+                           if (t[k + 2] == 0) u_first++; else u_other++;
+                        }
+                        else
+                        {
+                           if (t[k + 2] == 3) v_fourth++; else v_other++;
+                        }
+                     }
+                  CHECK(u_first == 1 && u_other == 0);
+                  CHECK(v_fourth == 1 && v_other == 0);
+               }
+               rslc_result_free(&r, &o);
+            }
+            /* a varying past the registers kept for them is refused */
+            {
+               static const char vs_far[] =
+                  "#version 450\n"
+                  "layout(location = 20) out vec4 far;\n"
+                  "void main() { gl_Position = vec4(0.0); far = vec4(1.0); }\n";
+               cur_stage = RSLC_STAGE_VERTEX;
+               memset(&r, 0, sizeof(r));
+               memset(&o, 0, sizeof(o));
+               o.dst     = RSLC_DST_DXBC;
+               o.version = 50;
+               o.err     = err;
+               o.err_cap = sizeof(err);
+               o.dx_link_by_location = true;
+               err[0]    = 0;
+               CHECK(!rslc_compile(vs_far, strlen(vs_far), cur_stage, &o, &r));
+               CHECK(strstr(err, "past location 19") != NULL);
+            }
+         }
          cur_stage = RSLC_STAGE_COMPUTE;
          CHECK(!compile(cs_decode, RSLC_DST_DXBC, 40, &o, &r, err, sizeof(err)));
          CHECK(strstr(err, "shader model 5") != NULL);
@@ -1521,8 +1978,8 @@ int main(int argc, char **argv)
     * SampledCubeArray 45, ImageQuery 50; the depth comparing ones'
     * OpImageSampleDref* 89 and 90, OpImageDrefGather 97), the builtins
     * redeclared, spirv_execution_mode, gl_PointCoord and a geometry
-    * stage's plain input arrays: SPIR-V only, every other destination
-    * refusing */
+    * stage's plain input arrays: SPIR-V only, every printed destination
+    * refusing (Direct3D bytecode takes the sampler shapes, above) */
    {
       static const struct { const char *name, *src; enum rslc_stage stage; } sp[] = {
          { "shapes", fs_shapes, RSLC_STAGE_FRAGMENT },
@@ -1585,10 +2042,11 @@ int main(int argc, char **argv)
          if (sp[i].src != gs_arrays)
          {
             CHECK(!compile(sp[i].src, RSLC_DST_GLSL, 450, &o, &r, err, sizeof(err)));
-            CHECK(strstr(err, "only the SPIR-V destination") != NULL);
+            CHECK(strstr(err, "only the SPIR-V") != NULL);
             CHECK(!compile(sp[i].src, RSLC_DST_HLSL, 50, &o, &r, err, sizeof(err)));
             CHECK(!compile(sp[i].src, RSLC_DST_MSL, 23, &o, &r, err, sizeof(err)));
-            CHECK(!compile(sp[i].src, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
+            if (sp[i].src != fs_shapes)
+               CHECK(!compile(sp[i].src, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
          }
       }
       cur_stage = RSLC_STAGE_GEOMETRY;
@@ -1774,7 +2232,8 @@ int main(int argc, char **argv)
       }
 
       /* A member that says its offset is placed there (68), the next
-       * ones after it (72, then the vec4 at 80); SPIR-V only */
+       * ones after it (72, then the vec4 at 80); SPIR-V and Direct3D
+       * bytecode only */
       cur_stage = RSLC_STAGE_FRAGMENT;
       memset(&r, 0, sizeof(r));
       CHECK(compile(fs_member_offset, RSLC_DST_SPIRV, 0, &o, &r, err, sizeof(err)));
@@ -1804,7 +2263,8 @@ int main(int argc, char **argv)
       CHECK(strstr(err, "SPIR-V") != NULL);
 
       /* gl_FragStencilRefARB: StencilExportEXT (5013), its extension and
-       * StencilRefReplacingEXT (5027) on the entry point; SPIR-V only */
+       * StencilRefReplacingEXT (5027) on the entry point; SPIR-V and
+       * Direct3D bytecode only */
       memset(&r, 0, sizeof(r));
       CHECK(compile(fs_stencil_export, RSLC_DST_SPIRV, 0, &o, &r, err, sizeof(err)));
       if (err[0])

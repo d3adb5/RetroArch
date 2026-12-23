@@ -13,6 +13,8 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <errno.h>
+
 #include "pipewire.h"
 
 #include <spa/utils/result.h>
@@ -36,6 +38,8 @@ static void core_error_cb(void *data, uint32_t id, int seq, int res, const char 
     * Record the error and wake whoever is waiting on the loop instead;
     * the owner stops it at teardown. */
    pw->error = true;
+   if (id == PW_ID_CORE && res == -EPIPE && pw->reinit_request)
+      retro_atomic_store_release_int(pw->reinit_request, 1);
    pw_thread_loop_signal(pw->thread_loop, false);
 }
 
@@ -69,32 +73,69 @@ bool pipewire_loop_wait_ms(struct pw_thread_loop *loop, unsigned ms)
    return pw_thread_loop_timed_wait_full(loop, &abstime) == 0;
 }
 
+struct pipewire_startup_timer
+{
+   struct pw_thread_loop *loop;
+   bool expired;
+};
+
+static void startup_timer_cb(void *data, uint64_t expirations)
+{
+   struct pipewire_startup_timer *timer = (struct pipewire_startup_timer*)data;
+   timer->expired = true;
+   pw_thread_loop_signal(timer->loop, false);
+}
+
+/* Caller holds the thread-loop lock. A NULL stream waits for core sync. */
+bool pipewire_wait_ready(pipewire_core_t *pw, struct pw_stream *stream)
+{
+   struct pipewire_startup_timer timer = { pw->thread_loop, false };
+   struct pw_loop *loop = pw_thread_loop_get_loop(timer.loop);
+   struct spa_source *source = NULL;
+   struct timespec delay = { PIPEWIRE_SYNC_WAIT_MS / 1000,
+         (PIPEWIRE_SYNC_WAIT_MS % 1000) * 1000000L };
+   bool ready = false;
+   while (!pw->error)
+   {
+      if (stream)
+      {
+         const char *err = NULL;
+         enum pw_stream_state state = pw_stream_get_state(stream, &err);
+         if (state == PW_STREAM_STATE_ERROR)
+         {
+            RARCH_ERR("[PipeWire] Stream failed to connect: %s.\n", err ? err : "?");
+            break;
+         }
+         ready = state == PW_STREAM_STATE_PAUSED || state == PW_STREAM_STATE_STREAMING;
+      }
+      else
+         ready = pw->pending_seq == pw->last_seq;
+      if (ready)
+         break;
+      if (timer.expired)
+      {
+         RARCH_WARN("[PipeWire] Timed out waiting for %s after %u ms.\n",
+               stream ? "stream connection" : "core sync", PIPEWIRE_SYNC_WAIT_MS);
+         break;
+      }
+      if (!source)
+      {
+         source = pw_loop_add_timer(loop, startup_timer_cb, &timer);
+         if (!source || pw_loop_update_timer(loop, source, &delay, NULL, false) < 0)
+            break;
+      }
+      pw_thread_loop_wait(timer.loop);
+   }
+   if (source)
+      pw_loop_destroy_source(loop, source);
+   return ready;
+}
+
 bool pipewire_core_wait_resync(pipewire_core_t *pw)
 {
-   unsigned waited_ms = 0;
-
    retro_assert(pw);
    pw->pending_seq = pw_core_sync(pw->core, PW_ID_CORE, pw->pending_seq);
-
-   /* The done callback signals when the daemon has answered the sync.
-    * A daemon that has gone away, or errored - core_error_cb() stops
-    * the loop and signals nobody - never answers, so the wait is
-    * bounded and reports the miss rather than holding the caller. */
-   while (pw->pending_seq != pw->last_seq)
-   {
-      if (pw->error)
-         return false;
-      if (pipewire_loop_wait_ms(pw->thread_loop, PIPEWIRE_LOOP_WAIT_STEP_MS))
-         continue;
-      waited_ms += PIPEWIRE_LOOP_WAIT_STEP_MS;
-      if (waited_ms >= PIPEWIRE_SYNC_WAIT_MS)
-      {
-         RARCH_WARN("[PipeWire] The daemon did not answer a sync within %u ms.\n",
-               PIPEWIRE_SYNC_WAIT_MS);
-         return false;
-      }
-   }
-   return true;
+   return pw->pending_seq >= 0 && pipewire_wait_ready(pw, NULL);
 }
 
 /* Upper bound on how long a stream may take to reach the requested
@@ -150,7 +191,7 @@ bool pipewire_core_init(pipewire_core_t **pw, const char *loop_name, const struc
    if (!*pw)
       return false;
 
-   (*pw)->devicelist = string_list_new();
+   (*pw)->devicelist = audio_device_list_new();
    if (!(*pw)->devicelist)
    {
       free(*pw);
@@ -226,7 +267,7 @@ void pipewire_core_deinit(pipewire_core_t *pw)
       pw_thread_loop_destroy(pw->thread_loop);
 
    if (pw->devicelist)
-      string_list_free(pw->devicelist);
+      audio_device_list_free(pw->devicelist);
 
    free(pw);
    pw_deinit();

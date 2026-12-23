@@ -23,7 +23,9 @@
 #include <spa/utils/ringbuffer.h>
 #include <pipewire/pipewire.h>
 
-#include <lists/string_list.h>
+#include <retro_atomic.h>
+
+#include "../device_list.h"
 
 
 #define PW_RARCH_APPNAME                   "RetroArch"
@@ -48,13 +50,15 @@ typedef struct pipewire_core
    struct pw_registry *registry;
    struct spa_hook registry_listener;
 
-   struct string_list *devicelist;
+   struct audio_device_list *devicelist;
    bool nonblock;
    /* Set from the core error callback, on the loop thread. The loop
     * is stopped by its owner at teardown, never from that thread -
     * stopping from inside it cannot join it and leaves it a zombie -
     * so this is how the error reaches the waits and the owner. */
    bool error;
+   /* Raised when the daemon goes away; NULL where nobody reopens. */
+   retro_atomic_int_t *reinit_request;
 } pipewire_core_t;
 
 bool pipewire_core_init(pipewire_core_t **pw, const char *loop_name, const struct pw_registry_events *events);
@@ -75,6 +79,8 @@ bool pipewire_loop_wait_ms(struct pw_thread_loop *loop, unsigned ms);
 /* Round-trips a sync to the daemon. Returns false when it did not
  * answer within PIPEWIRE_SYNC_WAIT_MS. */
 bool pipewire_core_wait_resync(pipewire_core_t *pw);
+
+bool pipewire_wait_ready(pipewire_core_t *pw, struct pw_stream *stream);
 
 bool pipewire_stream_set_active(struct pw_thread_loop *loop, struct pw_stream *stream, bool active);
 

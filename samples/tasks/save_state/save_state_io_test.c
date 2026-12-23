@@ -227,14 +227,14 @@ size_t core_serialize_size(void) { return core_len; }
 
 static int big_allocs     = 0;
 static int alloc_count_on = 0;
-/* Refuse the state's calloc (1) or task_init's malloc (2), once. */
+/* Refuse the combined task and path-carrying state allocation once. */
 static int alloc_fail_at_push = 0;
 
 extern void *__real_malloc(size_t n);
 
 void *__wrap_malloc(size_t n)
 {
-   if (alloc_fail_at_push == 2 && n == sizeof(retro_task_t))
+   if (alloc_fail_at_push && n >= sizeof(retro_task_t) + PATH_MAX_LENGTH)
    {
       alloc_fail_at_push = 0;
       return NULL;
@@ -262,11 +262,6 @@ extern void *__real_calloc(size_t n, size_t size);
 
 void *__wrap_calloc(size_t n, size_t size)
 {
-   if (alloc_fail_at_push == 1 && size && n >= PATH_MAX_LENGTH / size)
-   {
-      alloc_fail_at_push = 0;
-      return NULL;
-   }
    if (calloc_fail_big && size && n >= PATH_MAX_LENGTH / size)
       return NULL;
    return __real_calloc(n, size);
@@ -289,6 +284,11 @@ bool core_serialize(retro_ctx_serialize_info_t *info)
    memcpy((void*)info->data, core_mem, core_len);
    return true;
 }
+
+/* A state load can replace both the address and the size of SRAM. */
+static bool sram_fixture;
+static unsigned sram_bank;
+static uint8_t sram_bytes[2][2][8];
 
 bool core_unserialize(retro_ctx_serialize_info_t *info)
 {
@@ -318,6 +318,8 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
 
    if (info->size != core_len)
       return false;
+   if (sram_fixture)
+      sram_bank = 1;
    memcpy(core_mem, src, core_len);
    core0_unser++;
    return true;
@@ -332,7 +334,12 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
 bool core_get_memory_console(unsigned console,
       retro_ctx_memory_info_t *info)
 {
-   (void)console;
+   if (sram_fixture && console < 2 && info->id == 16 + console)
+   {
+      info->data = sram_bytes[sram_bank][console];
+      info->size = sram_bank ? 4 : 8;
+      return true;
+   }
    return core_get_memory(info);
 }
 
@@ -401,13 +408,19 @@ settings_t *config_get_ptr(void) { return &stub_settings; }
 runloop_state_t *runloop_state_get_ptr(void) { return &stub_runloop; }
 video_driver_state_t *video_state_get_ptr(void) { return &stub_video; }
 bool video_driver_cached_frame_is_hw_render(void) { return false; }
-void *savefile_ptr_get(void) { return NULL; }
-void *savefile_ptr_get_console(unsigned console)
+size_t savefile_count_console(unsigned console)
 {
-   return console ? NULL : savefile_ptr_get();
+   return sram_fixture && console < 2 ? 1 : 0;
+}
+unsigned savefile_memory_type(unsigned console, size_t index)
+{
+   (void)index;
+   return 16 + console;
 }
 bool audio_driver_jump_fade_begin(void) { return false; }
 void audio_driver_jump_fade_end(bool ramped) { (void)ramped; }
+
+void runloop_savestate_files_changed(void) { }
 
 bool runloop_get_savestate_path(char *path, size_t len, int slot)
 {
@@ -1122,7 +1135,18 @@ static void test_undo_snapshot_grows(void)
    okf(content_save_state("RAM", false), "snapshot after the state grew");
 
    memset(core_mem, 0x3C, big);
+   sram_fixture = true;
+   sram_bank = 0;
+   memset(sram_bytes[0][0], 0x11, 8);
+   memset(sram_bytes[0][1], 0x22, 8);
+   memset(sram_bytes[1], 0x33, sizeof(sram_bytes[1]));
+   stub_settings.bools.block_sram_overwrite = true;
    okf(content_undo_load_state(), "undo of the grown snapshot succeeds");
+   okf(sram_bank == 1
+         && !memcmp(sram_bytes[1][0], "\x11\x11\x11\x11\x33\x33\x33\x33", 8)
+         && !memcmp(sram_bytes[1][1], "\x22\x22\x22\x22\x33\x33\x33\x33", 8),
+         "undo restores each console into its resized SRAM region");
+   sram_fixture = false;
    okf(memcmp(expect, core_mem, big) == 0,
        "a grown snapshot restores byte-exactly");
 
@@ -1586,14 +1610,13 @@ static void failed_conversion_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *error)
 {
    told_cb(task, task_data, user_data, error);
-   calloc_fail_big = 0;
 }
 
 static void prune_and_fail_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *error)
 {
    prune_queued_backup_cb(task, task_data, user_data, error);
-   calloc_fail_big = 1;
+   alloc_fail_at_push = 1;
 }
 
 static void test_queued_conversion_failure(void)
@@ -1612,7 +1635,7 @@ static void test_queued_conversion_failure(void)
    memset(core_mem, 0x77, core_len);
    okf(content_save_state(other, true), "conversion: an unrelated save is held");
    drain_states(false);
-   okf(told_calls == 1 && told_error && !calloc_fail_big,
+   okf(told_calls == 1 && told_error && !alloc_fail_at_push,
          "conversion: the failed transition reports once and clears the injection");
    okf(!content_state_file_in_use(fixture.path),
          "conversion: the failed transition releases ownership");
@@ -1730,7 +1753,7 @@ static void test_task_failure_recovery(bool threaded)
    const char *path = "sst_recovery.state";
    const char *missing = "sst_absent_review_directory/state";
    struct cycle_result result;
-   unsigned attempt, allocation;
+   unsigned attempt;
    frontend_reset();
    core_fill(3 * TEST_SAVE_STATE_CHUNK);
    filestream_delete(path);
@@ -1747,23 +1770,20 @@ static void test_task_failure_recovery(bool threaded)
       drain_states(threaded);
       okf(result.calls == 2 && result.errors == 1,
             "recovery: the write fails once and the unrelated load succeeds");
-      for (allocation = 0; allocation < 2; allocation++)
-      {
-         memset(core_mem, 0x44, core_len);
-         alloc_fail_at_push = (int)allocation + 1;
-         okf(!content_save_state(path, true) && !alloc_fail_at_push,
-               "recovery: each overwrite allocation failure refuses the request");
-         okf(!content_save_state_in_progress(NULL)
-               && !content_load_state_in_progress(NULL)
-               && !content_state_file_in_use(path),
-               "recovery: a refused overwrite owns no task or file");
-         okf(content_load_state(path, false, false),
-               "recovery: the earlier disk save remains loadable");
-         drain_states(threaded);
-         okf(core_mem[0] == 7
-               && core_mem[core_len - 1] == (uint8_t)((core_len - 1) * 31u + 7u),
-               "recovery: the consumer receives the earlier disk save's bytes");
-      }
+      memset(core_mem, 0x44, core_len);
+      alloc_fail_at_push = 1;
+      okf(!content_save_state(path, true) && !alloc_fail_at_push,
+            "recovery: overwrite task allocation failure refuses the request");
+      okf(!content_save_state_in_progress(NULL)
+            && !content_load_state_in_progress(NULL)
+            && !content_state_file_in_use(path),
+            "recovery: a refused overwrite owns no task or file");
+      okf(content_load_state(path, false, false),
+            "recovery: the earlier disk save remains loadable");
+      drain_states(threaded);
+      okf(core_mem[0] == 7
+            && core_mem[core_len - 1] == (uint8_t)((core_len - 1) * 31u + 7u),
+            "recovery: the consumer receives the earlier disk save's bytes");
       okf(content_save_state(path, true), "recovery: a later save is accepted");
       drain_states(threaded);
    }

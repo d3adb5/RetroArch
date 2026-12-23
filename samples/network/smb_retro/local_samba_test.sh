@@ -6,13 +6,14 @@
 set -e
 cd "$(dirname "$0")"
 # directory pages and names from hostile replies: needs no server
-make -s smb_dir_bounds_test smb_cfg_race_test
+make -s smb_dir_bounds_test smb_cfg_race_test vfs_test
+SMB_DISCOVERY_TEST=1 ${RUNNER:-} ./vfs_test${EXE:-}
 ${RUNNER:-} ./smb_dir_bounds_test${EXE:-}
 # settings handed over while threads resolve: needs no server
 ${RUNNER:-} ./smb_cfg_race_test${EXE:-}
 command -v smbd >/dev/null 2>&1 || { echo "skip: no smbd"; exit 0; }
 [ "$(id -u)" = 0 ] || { echo "skip: needs root for port 445"; exit 0; }
-make -s smb_test vfs_test vfs_threads_test smb_idle_test
+make -s smb_test vfs_test vfs_threads_test smb_idle_test cloud_sync_test
 # WITH_LIBSMB2=1: the VFS tests over a system libsmb2 as well (the
 # --enable-libsmb build), on every case the built-in client passes
 [ -n "${WITH_LIBSMB2:-}" ] && make -s vfs_test_libsmb2 vfs_threads_test_libsmb2 smb_idle_test_libsmb2 cloud_sync_test_libsmb2
@@ -54,6 +55,14 @@ fi
 trap 'stop; rm -rf $D' EXIT
 id rsmbtest >/dev/null 2>&1 || useradd -M -s /usr/sbin/nologin rsmbtest
 chown rsmbtest $D/share
+# More than one 64 KiB directory page, even with short entry headers.
+i=0
+while [ $i -lt 512 ]; do
+   name=$(printf 'rsmb_page_%04d_%0150d' "$i" 0)
+   touch "$D/share/$name"
+   i=$((i + 1))
+done
+export SMB_LARGE_DIRECTORY=1
 conf() { # max_protocol encrypt
 cat > $D/smb.conf << EOC
 [global]
@@ -234,8 +243,14 @@ if SMB_KRB_REALM=NOWHERE.TEST SMB_KRB_KDC=127.0.0.1 SMB_KRB_PORT=1 \
 else
    echo "FAIL: Kerberos fallback: $(cat $D/out)"; exit 1
 fi
-# cloud sync connecting beside the VFS's private connections: both on
-# libsmb2's one list of contexts
+# cloud sync beside the VFS's private connections, and a first sync
+# finding no server manifest
+if $RUN ./cloud_sync_test$EXE 127.0.0.1 share rsmbtest 'Sekret1!' RETRO >$D/out 2>&1; then
+   echo "ok:   cloud sync connects beside the VFS, first sync"
+else
+   echo "FAIL: cloud sync beside the VFS, first sync: $(cat $D/out)"; exit 1
+fi
+# the same on libsmb2's one list of contexts
 if [ -n "${WITH_LIBSMB2:-}" ]; then
    if $RUN ./cloud_sync_test_libsmb2$EXE 127.0.0.1 share rsmbtest 'Sekret1!' RETRO >$D/out 2>&1; then
       echo "ok:   libsmb2: cloud sync connects beside the VFS"

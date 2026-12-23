@@ -60,6 +60,24 @@ settings_t *config_get_ptr(void)                 { return &stub_settings; }
 video_driver_state_t *video_state_get_ptr(void)  { return &stub_video_st; }
 uint32_t input_driver_get_flags(void)            { return stub_input_st.flags; }
 struct menu_state *menu_state_get_ptr(void)      { return &stub_menu_st; }
+
+/* No drop target is active in the window message trace. */
+bool menu_driver_accepts_drop_text(void) { return false; }
+bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
+{
+   return false;
+}
+struct menu_file_drop *menu_driver_drop_image_new(size_t size, int x, int y,
+      char **bytes)
+{
+   *bytes = NULL;
+   return NULL;
+}
+bool menu_driver_drop_files(struct menu_file_drop *drop)
+{
+   return false;
+}
+
 runloop_state_t *runloop_state_get_ptr(void)     { return &stub_runloop_st; }
 frontend_ctx_driver_t *frontend_get_ptr(void)    { return NULL; }
 unsigned *msg_hash_get_uint(enum msg_hash_action type) { return &stub_language; }
@@ -255,7 +273,8 @@ void stubs_init(void)
 }
 
 bool win32_load_content_from_gui(const char *szFilename)   { return false; }
-bool win32_drag_query_file(HWND hwnd, WPARAM wparam)       { trace("  drag_query_file\n"); return false; }
+void win32_load_core_from_gui(const char *core_path)       { }
+bool win32_drag_query_file(HWND hwnd, WPARAM wparam, const POINT *position)       { trace("  drag_query_file\n"); return false; }
 LRESULT win32_menu_loop(HWND owner, WPARAM wparam)
 {
    trace("  menu_loop wparam=0x%llx\n", (unsigned long long)wparam);
@@ -269,10 +288,6 @@ HMENU win32_resources_create_menu(void)
    return menu;
 }
 unsigned short win32_get_langid_from_retro_lang(enum retro_language lang) { return 0x0409; }
-
-bool task_push_load_new_core(const char *core_path, const char *fullpath,
-      content_ctx_info_t *content_info, enum rarch_core_type type,
-      retro_task_callback_t cb, void *cb_data) { return false; }
 
 dylib_t dylib_load(const char *path)                    { return NULL; }
 function_t dylib_proc(dylib_t lib, const char *proc)    { return NULL; }

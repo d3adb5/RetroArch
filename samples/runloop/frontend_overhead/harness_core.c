@@ -110,8 +110,20 @@ unsigned harness_reentered;
 unsigned harness_recv_bad;
 unsigned harness_recv_big;
 size_t harness_recv_big_len;
+int harness_wait_reply_in_run;
+unsigned harness_wait_expect;
+unsigned harness_wait_cap;
+unsigned harness_wait_polls;
+unsigned harness_wait_timed_out;
+unsigned harness_empty_polls;
+int harness_poll_in_recv;
+static unsigned harness_wait_seen_recv;
 static retro_netpacket_poll_receive_t harness_poll_fn;
 static unsigned harness_in_send;
+/* the buffer of the last send and of the last receive: the same when a
+ * packet is taken on the sender's buffer */
+uintptr_t harness_sent_buf;
+uintptr_t harness_recv_buf;
 /* {sender, sequence, broadcast}: a sequence per receiver and one for
  * broadcasts, so a receiver sees each of a sender's streams gapless */
 #define HARNESS_LINK_IDS 8
@@ -119,6 +131,17 @@ static uint32_t harness_seq_to[HARNESS_LINK_IDS];
 static uint32_t harness_seq_all;
 static uint32_t harness_seq_expect[2][HARNESS_LINK_IDS];
 static uint8_t  harness_big[80 * 1024];
+/* HARNESS_CORE_LINK=attach or late: the messages received */
+unsigned harness_link_received;
+static struct retro_link_interface harness_link;
+static retro_link_port_t *harness_link_port;
+static uint64_t harness_link_tick;
+static int harness_link_attach;
+/* the frame port 0 attaches in */
+static uint64_t harness_link_late;
+/* "order": b.bin's and c.bin's list, port 0 of max_ports 2 */
+static struct retro_link_port_info harness_link_info;
+static const struct retro_link_port_info *harness_link_list[2];
 /* set by the harness: the next retro_run sends SET_SYSTEM_AV_INFO with
  * base and max at grow (W x H when only grow_rate is set) at grow_rate
  * Hz (else 44100), or SET_GEOMETRY with base at geom, and clears them */
@@ -223,6 +246,7 @@ static void RETRO_CALLCONV entry_audio_set_state(bool enabled)
 static void harness_send(const void *buf, size_t len, uint16_t to)
 {
    harness_in_send++;
+   harness_sent_buf = (uintptr_t)buf;
    harness_send_fn(RETRO_NETPACKET_RELIABLE, buf, len, to);
    harness_in_send--;
 }
@@ -255,6 +279,7 @@ static void RETRO_CALLCONV entry_netpacket_receive(const void *buf,
    log_entry(HARNESS_ENTRY_netpacket_receive);
    harness_recv_count++;
    harness_recv_from = client_id;
+   harness_recv_buf  = (uintptr_t)buf;
    if (harness_in_send)
       harness_reentered++;
    if (len == sizeof(msg) && client_id < HARNESS_LINK_IDS)
@@ -274,6 +299,8 @@ static void RETRO_CALLCONV entry_netpacket_receive(const void *buf,
    }
    else
       harness_recv_bad++;
+   if (harness_poll_in_recv && harness_poll_fn)
+      harness_poll_fn();
    if (!harness_send_fn)
       return;
    if (harness_big_send)
@@ -290,8 +317,14 @@ static void RETRO_CALLCONV entry_netpacket_receive(const void *buf,
 static void RETRO_CALLCONV entry_netpacket_stop(void)
 {
    log_entry(HARNESS_ENTRY_netpacket_stop);
-   harness_send_fn = NULL;
-   harness_poll_fn = NULL;
+   harness_send_fn           = NULL;
+   harness_poll_fn           = NULL;
+   harness_wait_seen_recv    = 0;
+   harness_wait_reply_in_run = 0;
+   harness_wait_expect       = 0;
+   harness_wait_cap          = 0;
+   harness_empty_polls       = 0;
+   harness_poll_in_recv      = 0;
 }
 
 #ifndef _WIN32
@@ -586,16 +619,25 @@ void retro_init(void)
       environ_cb(RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE, &link);
    }
    /* HARNESS_CORE_LINK: the link asked for too, no port declared;
-    * "probe": asked with no interface, then with version 0 */
+    * "probe": asked with no interface, then with version 0; "attach":
+    * harness_link_frame each frame; "late": so too, b.bin's port 0
+    * attached five frames on; "order": so too, a.bin's port 0 attached
+    * five frames on, b.bin and c.bin listing it of max_ports 2 */
    if (environ_cb && getenv("HARNESS_CORE_LINK"))
    {
-      struct retro_link_interface li;
-      memset(&li, 0, sizeof(li));
+      memset(&harness_link, 0, sizeof(harness_link));
+      harness_link_port   = NULL;
+      harness_link_tick   = 0;
+      harness_link_late   = 0;
+      harness_link_attach =    !strcmp(getenv("HARNESS_CORE_LINK"), "attach")
+                            || !strcmp(getenv("HARNESS_CORE_LINK"), "late")
+                            || !strcmp(getenv("HARNESS_CORE_LINK"), "order");
       if (!strcmp(getenv("HARNESS_CORE_LINK"), "probe"))
          environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, NULL);
       else
-         li.interface_version = RETRO_LINK_INTERFACE_VERSION;
-      environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &li);
+         harness_link.interface_version = RETRO_LINK_INTERFACE_VERSION;
+      if (!environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &harness_link))
+         harness_link_attach = 0;
    }
    if (environ_cb && entry_log)
    {
@@ -671,7 +713,9 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
  * one, and how often it did so from inside retro_run(). */
 static unsigned port_device[8];
 static long     port_device_calls, port_device_calls_in_run;
-static int      in_run;
+/* inside retro_run: for the frontend to find no run under way between
+ * iterations */
+int harness_in_run;
 
 void retro_set_controller_port_device(unsigned port, unsigned device)
 {
@@ -679,7 +723,7 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
    if (port < 8)
       port_device[port] = device;
    port_device_calls++;
-   if (in_run)
+   if (harness_in_run)
       port_device_calls_in_run++;
 }
 
@@ -742,6 +786,35 @@ static void *harness_thread_call(void *arg)
 }
 #endif
 
+static void harness_link_take(void)
+{
+   while (harness_link.recv_msg(harness_link_port, NULL, NULL,
+            NULL, NULL))
+      harness_link_received++;
+}
+
+/* A tick a frame on port 0, attached in frame harness_link_late, where
+ * the list is asked for again, still none. The frame-start advance
+ * promises and asks for the frame's end, a message goes out stamped
+ * there, then the frame-end publish. */
+static void harness_link_frame(void)
+{
+   uint64_t t = harness_link_tick++;
+   if (!harness_link_port)
+   {
+      if (     t < harness_link_late
+            || !(harness_link_port = harness_link.attach(0, "harness", 60)))
+         return;
+      environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &harness_link);
+   }
+   harness_link.advance(harness_link_port, t, t + 1, t + 1, NULL);
+   harness_link_take();
+   harness_link.send_msg(harness_link_port, t + 1, RETRO_LINK_BROADCAST,
+         &t, sizeof(t));
+   harness_link.advance(harness_link_port, t + 1, t + 1, t + 1, NULL);
+   harness_link_take();
+}
+
 void retro_run(void)
 {
    log_entry(HARNESS_ENTRY_run);
@@ -762,8 +835,10 @@ void retro_run(void)
       if (harness_shutdown_at && harness_runs == harness_shutdown_at)
          environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
    }
+   if (harness_link_attach)
+      harness_link_frame();
    frame_number++;
-   in_run = 1;
+   harness_in_run = 1;
    if (trace_mode)
    {
       unsigned i;
@@ -934,6 +1009,36 @@ void retro_run(void)
       harness_thread_send_to = -1;
       if (harness_poll_in_run && harness_poll_fn)
          harness_poll_fn();
+      if (     harness_wait_reply_in_run
+            && harness_recv_count != harness_wait_seen_recv)
+      {
+         harness_wait_seen_recv = harness_recv_count;
+         harness_send_seq_to(harness_recv_from);
+      }
+      else
+         harness_wait_seen_recv = harness_recv_count;
+      if (harness_empty_polls && harness_poll_fn)
+      {
+         unsigned i;
+         for (i = 0; i < harness_empty_polls; i++)
+            harness_poll_fn();
+      }
+      if (harness_wait_expect > 0 && harness_poll_fn)
+      {
+         unsigned expect     = harness_wait_expect;
+         unsigned cap        = harness_wait_cap;
+         unsigned start_recv = harness_recv_count;
+         unsigned polls      = 0;
+         while (   (harness_recv_count - start_recv) < expect
+                && polls < cap)
+         {
+            harness_poll_fn();
+            polls++;
+            harness_wait_polls++;
+         }
+         if ((harness_recv_count - start_recv) < expect)
+            harness_wait_timed_out++;
+      }
    }
 #ifndef _WIN32
    /* the thread's frame is this run's; its batch follows the run's
@@ -945,7 +1050,7 @@ void retro_run(void)
       sample_cb(0, 0);
       if (!pthread_create(&thread, NULL, harness_thread_call, NULL))
          pthread_join(thread, NULL);
-      in_run = 0;
+      harness_in_run = 0;
       return;
    }
    if (session_mode && harness_reset_unmaps && harness_dupe_next)
@@ -973,7 +1078,7 @@ void retro_run(void)
       if (entry_log)
          sample_cb(0, 0);
    }
-   in_run = 0;
+   harness_in_run = 0;
 }
 
 void   harness_core_describe(void);
@@ -999,6 +1104,28 @@ bool   retro_load_game(const struct retro_game_info *game)
       if (!strcmp(base, "fail.bin"))
          return false;
       session_big = getenv("HARNESS_CORE_BIG") && !strcmp(base, "b.bin");
+      if (     getenv("HARNESS_CORE_LINK")
+            && !strcmp(getenv("HARNESS_CORE_LINK"), "late")
+            && !strcmp(base, "b.bin"))
+         harness_link_late = 5;
+      if (     harness_link_attach && getenv("HARNESS_CORE_LINK")
+            && !strcmp(getenv("HARNESS_CORE_LINK"), "order"))
+      {
+         if (!strcmp(base, "a.bin"))
+            harness_link_late = 5;
+         else
+         {
+            memset(&harness_link_info, 0, sizeof(harness_link_info));
+            harness_link_info.port        = 0;
+            harness_link_info.protocol_id = "harness";
+            harness_link_info.clock_rate  = 60;
+            harness_link_info.max_ports   = 2;
+            harness_link_list[0]          = &harness_link_info;
+            harness_link_list[1]          = NULL;
+            harness_link.ports            = harness_link_list;
+            environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &harness_link);
+         }
+      }
       /* HARNESS_CORE_HW_RENDER: a core that draws with the GPU only */
       if (getenv("HARNESS_CORE_HW_RENDER"))
       {
