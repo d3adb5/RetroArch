@@ -1,6 +1,7 @@
 # Signed RetroArch (AArch64) of the retroid branch for Obtainium: release v<RetroArch version>-retroid.N with
 # retroarch-aarch64-<version>.apk, package com.retroarch.aarch64 signed with the retroidtools key. Assets come from
-# the official nightly APK (the buildbot adds them outside Gradle). Keeps the three newest releases; tags stay.
+# the official nightly pinned in .github/retroid/assets.pin (the buildbot adds them outside Gradle). Keeps the three
+# newest releases; tags stay.
 name: Retroid release
 
 on:
@@ -45,13 +46,8 @@ jobs:
           version=$(sed -n 's/.*ndkVersion "\([^"]*\)".*/\1/p' pkg/android/phoenix/build.gradle)
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$version" > /dev/null
 
-      - name: Assets from the official nightly
-        run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/official.apk" \
-            https://buildbot.libretro.com/nightly/android/RetroArch_aarch64.apk
-          unzip -q "$RUNNER_TEMP/official.apk" 'assets/*' -d "$RUNNER_TEMP/official"
-          mkdir -p pkg/android/phoenix/assets
-          cp -r "$RUNNER_TEMP/official/assets/." pkg/android/phoenix/assets/
+      - name: Assets from the pinned nightly
+        run: sh .github/retroid/fetch-assets.sh .github/retroid/assets.pin pkg/android/phoenix
 
       - name: Build
         env:
