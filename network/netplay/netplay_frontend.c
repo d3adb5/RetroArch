@@ -11763,15 +11763,9 @@ static void gfx_widget_netplay_ping_frame(void *data, void *userdata)
       gfx_display_t          *p_disp       =
          (gfx_display_t*)video_info->disp_userdata;
       gfx_widget_font_data_t *font         =
-         GFX_WIDGETS_NOTICE_FONT(p_dispwidget);
-      bool styled                          = p_dispwidget->style.enabled;
-      /* A style keeps it off the bottom right corner */
-      unsigned inset                       = styled
-         ? p_dispwidget->style_inset : 0;
-      unsigned video_width                 = VIDEO_SCALE_W(video_info->dims)
-         - inset;
-      unsigned video_height                = VIDEO_SCALE_H(video_info->dims)
-         - inset;
+         &p_dispwidget->gfx_widget_fonts.regular;
+      unsigned video_width                 = VIDEO_SCALE_W(video_info->dims);
+      unsigned video_height                = VIDEO_SCALE_H(video_info->dims);
 
       /* Limit the ping counter to 999. */
       if (ping > 999)
@@ -11782,40 +11776,25 @@ static void gfx_widget_netplay_ping_frame(void *data, void *userdata)
 
       ping_width  = font_driver_get_message_width(
          font->font, ping_str, ping_len, 1.0f);
-      total_width = ping_width + p_dispwidget->notice_padding * 2;
+      total_width = ping_width + p_dispwidget->simple_widget_padding * 2;
 
       gfx_display_set_alpha(p_dispwidget->backdrop_orig, DEFAULT_BACKDROP);
-      if (styled)
-         gfx_widgets_draw_box(
-            p_dispwidget,
-            p_disp,
-            video_info->userdata,
-            video_info->dims,
-            video_width - total_width,
-            video_height - p_dispwidget->notice_height,
-            total_width, p_dispwidget->notice_height,
-            p_dispwidget->notice_height / 2,
-            p_dispwidget->backdrop_orig);
-      else
-         gfx_display_draw_quad(
-            p_disp,
-            video_info->userdata,
-            VIDEO_SCALE_PACK(video_width, video_height),
-            video_width - total_width,
-            video_height - p_dispwidget->simple_widget_height,
-            VIDEO_SCALE_PACK(total_width, p_dispwidget->simple_widget_height),
-            VIDEO_SCALE_PACK(video_width, video_height),
-            p_dispwidget->backdrop_orig,
-            NULL);
+      gfx_display_draw_quad(
+         p_disp,
+         video_info->userdata,
+         VIDEO_SCALE_PACK(video_width, video_height),
+         video_width - total_width,
+         video_height - p_dispwidget->simple_widget_height,
+         VIDEO_SCALE_PACK(total_width, p_dispwidget->simple_widget_height),
+         VIDEO_SCALE_PACK(video_width, video_height),
+         p_dispwidget->backdrop_orig,
+	     NULL);
       gfx_widgets_draw_text(
          font,
          ping_str,
-         video_width - ping_width - p_dispwidget->notice_padding,
-         styled
-            ? video_height - p_dispwidget->notice_height / 2.0f
-               + font->line_centre_offset
-            : video_height - font->line_centre_offset,
-         styled ? video_info->dims : VIDEO_SCALE_PACK(video_width, video_height),
+         video_width - ping_width - p_dispwidget->simple_widget_padding,
+         video_height - font->line_centre_offset,
+         VIDEO_SCALE_PACK(video_width, video_height),
          0xFFFFFFFF,
          TEXT_ALIGN_LEFT,
          true);

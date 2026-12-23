@@ -112,28 +112,22 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
    {
       char msg[128];
       char percentage_msg[128];
-      float style_colors[3][16];
       video_frame_info_t *video_info       = (video_frame_info_t*)data;
       dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
-      gfx_widget_font_data_t *font_regular = GFX_WIDGETS_NOTICE_FONT(p_dispwidget);
-      bool styled                          = p_dispwidget->style.enabled;
-      /* A style's card keeps off the corner */
-      int box_x                            = styled ? (int)p_dispwidget->style_inset : 0;
+      gfx_widget_font_data_t *font_regular = &p_dispwidget->gfx_widget_fonts.regular;
 
       void *userdata                       = video_info->userdata;
       unsigned video_width                 = VIDEO_SCALE_W(video_info->dims);
       unsigned video_height                = VIDEO_SCALE_H(video_info->dims);
 
-      unsigned padding                     = p_dispwidget->notice_padding;
+      unsigned padding                     = p_dispwidget->simple_widget_padding;
 
       float* backdrop_orig                 = p_dispwidget->backdrop_orig;
 
       uintptr_t volume_icon                = 0;
       unsigned icon_size                   = GFX_SURFACE_HANDLE(state->textures[ICON_MED]) ? state->widget_height : padding;
-      unsigned text_color                  = COLOR_TEXT_ALPHA(styled ? p_dispwidget->style.text
-            : TEXT_COLOR_INFO, (unsigned)(state->text_alpha*255.0f));
-      unsigned text_color_db               = COLOR_TEXT_ALPHA(styled ? p_dispwidget->style.text_secondary
-            : TEXT_COLOR_FAINT, (unsigned)(state->text_alpha*255.0f));
+      unsigned text_color                  = COLOR_TEXT_ALPHA(TEXT_COLOR_INFO, (unsigned)(state->text_alpha*255.0f));
+      unsigned text_color_db               = COLOR_TEXT_ALPHA(TEXT_COLOR_FAINT, (unsigned)(state->text_alpha*255.0f));
 
       unsigned bar_x                       = icon_size;
       unsigned bar_height                  = font_regular->line_height / 2;
@@ -190,53 +184,25 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
       if (bar_percentage > 1.0f)
          bar_percentage                    = 1.0f;
 
-      if (styled)
-      {
-         /* A thin bar: the track in faint text, the fill in the
-          * accent, the louder levels keeping their warning hues */
-         unsigned thin                     = bar_height / 3;
-         if (thin < 2)
-            thin                           = 2;
-         bar_y                            += (bar_height - thin) / 2;
-         bar_height                        = thin;
-
-         GFX_WIDGETS_SET_RGB(style_colors[0], p_dispwidget->style.text >> 8);
-         gfx_display_set_alpha(style_colors[0], 0.2f);
-         memcpy(style_colors[1], p_dispwidget->style.accent, sizeof(style_colors[1]));
-         memcpy(style_colors[2], p_dispwidget->style.surface, sizeof(style_colors[2]));
-         if (bar_background == state->bar_background)
-            bar_background                 = style_colors[0];
-         else if (bar_background == state->bar_normal)
-            bar_background                 = style_colors[1];
-         if (bar_foreground == state->bar_normal)
-            bar_foreground                 = style_colors[1];
-
-         /* Backdrop: alpha fades from DEFAULT_BACKDROP */
-         backdrop_orig                     = style_colors[2];
-         gfx_display_set_alpha(backdrop_orig, p_dispwidget->style.opacity
-               * state->alpha / DEFAULT_BACKDROP);
-      }
-      else
-         gfx_display_set_alpha(backdrop_orig, state->alpha);
-
       /* Backdrop */
-      gfx_widgets_draw_box(
-            p_dispwidget,
+      gfx_display_set_alpha(backdrop_orig, state->alpha);
+
+      gfx_display_draw_quad(
             p_disp,
             userdata,
             VIDEO_SCALE_PACK(video_width, video_height),
-            box_x, box_x,
-            (state->mute) ? state->widget_height : state->widget_width,
-            state->widget_height,
-            styled ? p_dispwidget->style_corner : 0,
-            backdrop_orig
+            0, 0,
+            VIDEO_SCALE_PACK(
+               (state->mute) ? state->widget_height : state->widget_width,
+               state->widget_height),
+            VIDEO_SCALE_PACK(video_width, video_height),
+            backdrop_orig,
+            NULL
             );
 
       /* Icon */
       if (volume_icon)
       {
-         if (styled)
-            GFX_WIDGETS_SET_RGB(pure_white, p_dispwidget->style.text >> 8);
          gfx_display_set_alpha(pure_white, state->text_alpha);
 
          gfx_display_blend_begin(dispctx, userdata);
@@ -246,8 +212,8 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
                VIDEO_SCALE_PACK(video_width, video_height),
                VIDEO_SCALE_PACK(icon_size, icon_size),
                volume_icon,
-               box_x,
-               box_x,
+               0,
+               0,
                0.0f, /* rad */
                1.0f, /* cos(rad)   = cos(0)  = 1.0f */
                0.0f, /* sine(rad)  = sine(0) = 0.0f */
@@ -263,8 +229,8 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
             const char *text  = msg_hash_to_str(MSG_AUDIO_MUTED);
             gfx_widgets_draw_text(font_regular,
                   text,
-                  box_x + state->widget_width / 2,
-                  box_x + state->widget_height / 2.0f
+                  state->widget_width / 2,
+                  state->widget_height / 2.0f
                   + font_regular->line_centre_offset,
                   VIDEO_SCALE_PACK(video_width, video_height),
                   text_color, TEXT_ALIGN_CENTER,
@@ -277,44 +243,28 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
          gfx_display_set_alpha(bar_background, state->text_alpha);
          gfx_display_set_alpha(bar_foreground, state->text_alpha);
 
-         if (styled)
-         {
-            /* The whole track, then the fill over it, both round-ended */
-            gfx_widgets_draw_box(p_dispwidget, p_disp, userdata,
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  box_x + bar_x, box_x + bar_y, bar_width, bar_height,
-                  bar_height / 2, bar_background);
-            gfx_widgets_draw_box(p_dispwidget, p_disp, userdata,
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  box_x + bar_x, box_x + bar_y,
-                  bar_percentage * bar_width, bar_height,
-                  bar_height / 2, bar_foreground);
-         }
-         else
-         {
-            gfx_display_draw_quad(
-                  p_disp,
-                  userdata,
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  bar_x + bar_percentage * bar_width, bar_y,
-                  VIDEO_SCALE_PACK(bar_width - bar_percentage * bar_width,
-                        bar_height),
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  bar_background,
-                  NULL
-                  );
+         gfx_display_draw_quad(
+               p_disp,
+               userdata,
+               VIDEO_SCALE_PACK(video_width, video_height),
+               bar_x + bar_percentage * bar_width, bar_y,
+               VIDEO_SCALE_PACK(bar_width - bar_percentage * bar_width,
+                     bar_height),
+               VIDEO_SCALE_PACK(video_width, video_height),
+               bar_background,
+               NULL
+               );
 
-            gfx_display_draw_quad(
-                  p_disp,
-                  userdata,
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  bar_x, bar_y,
-                  VIDEO_SCALE_PACK(bar_percentage * bar_width, bar_height),
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  bar_foreground,
-                  NULL
-                  );
-         }
+         gfx_display_draw_quad(
+               p_disp,
+               userdata,
+               VIDEO_SCALE_PACK(video_width, video_height),
+               bar_x, bar_y,
+               VIDEO_SCALE_PACK(bar_percentage * bar_width, bar_height),
+               VIDEO_SCALE_PACK(video_width, video_height),
+               bar_foreground,
+               NULL
+               );
 
          /* Text */
          snprintf(msg, sizeof(msg), (state->db >= 0 ? "+%.1f dB" : "%.1f dB"),
@@ -325,7 +275,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
 
          gfx_widgets_draw_text(font_regular,
                msg,
-               box_x + state->widget_width - padding, box_x + volume_text_y,
+               state->widget_width - padding, volume_text_y,
                VIDEO_SCALE_PACK(video_width, video_height),
                text_color_db,
                TEXT_ALIGN_RIGHT,
@@ -333,7 +283,7 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
 
          gfx_widgets_draw_text(font_regular,
             percentage_msg,
-            box_x + icon_size, box_x + volume_text_y,
+            icon_size, volume_text_y,
             VIDEO_SCALE_PACK(video_width, video_height),
             text_color,
             TEXT_ALIGN_LEFT,
@@ -414,7 +364,7 @@ static void gfx_widget_volume_layout(
    dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)data;
    gfx_widget_volume_state_t *state     = &p_w_volume_st;
    unsigned last_video_width            = VIDEO_SCALE_W(p_dispwidget->last_video_dims);
-   gfx_widget_font_data_t *font_regular = GFX_WIDGETS_NOTICE_FONT(p_dispwidget);
+   gfx_widget_font_data_t *font_regular = &p_dispwidget->gfx_widget_fonts.regular;
 
    state->widget_height                 = font_regular->line_height * 4;
    state->widget_width                  = state->widget_height * 4;

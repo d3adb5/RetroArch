@@ -209,22 +209,7 @@ static void gfx_widget_generic_message_layout_fixed(
             lo     = mid + 1;
       }
 
-      text_width = gfx_widget_generic_message_build_fixed(
-            state, font_msg_queue, lo);
-   }
-
-   /* A style's pill hugs the message and its slot */
-   if (p_dispwidget->style.enabled && text_width >= 0)
-   {
-      unsigned width = (unsigned)text_width + slot_width
-            + state->text_padding * 2;
-      if (width < state->bg_width)
-      {
-         state->bg_width = width;
-         state->bg_x     = ((float)last_video_width
-               - (float)state->bg_width) * 0.5f;
-         state->text_x   = state->bg_x + (float)state->text_padding;
-      }
+      gfx_widget_generic_message_build_fixed(state, font_msg_queue, lo);
    }
 }
 
@@ -299,8 +284,7 @@ static void gfx_widget_set_generic_message_state(
       text_width      = 0;
    state->bg_width    = (state->text_padding * 2) + (unsigned)text_width;
 
-   if (     state->bg_width < state->bg_min_width
-         && !p_dispwidget->style.enabled)
+   if (state->bg_width < state->bg_min_width)
       state->bg_width = state->bg_min_width;
    if (state->bg_width > last_video_width)
       state->bg_width = last_video_width;
@@ -541,8 +525,7 @@ static void gfx_widget_generic_message_layout(
       state->bg_width += (unsigned)text_width;
    }
 
-   if (     state->bg_width < state->bg_min_width
-         && !p_dispwidget->style.enabled)
+   if (state->bg_width < state->bg_min_width)
       state->bg_width     = state->bg_min_width;
    if (state->bg_width > last_video_width)
       state->bg_width     = last_video_width;
@@ -554,8 +537,6 @@ static void gfx_widget_generic_message_layout(
    state->bg_x         = ((float)last_video_width - (float)state->bg_width) * 0.5f;
    state->bg_y_start   = (float)last_video_height + (float)state->frame_width;
    state->bg_y_end     = (float)last_video_height - (float)state->bg_height;
-   if (p_dispwidget->style.enabled)
-      state->bg_y_end -= (float)p_dispwidget->style_inset;
 
    /* Set text draw positions
     * > Text is drawn at the horizontal centre
@@ -679,7 +660,7 @@ static void gfx_widget_generic_message_frame(void *data, void *user_data)
 
    if (state->status != GFX_WIDGET_GENERIC_MESSAGE_IDLE)
    {
-      unsigned text_color, progress_color;
+      unsigned text_color;
       float widget_alpha, bg_y, text_y;
       video_frame_info_t *video_info         = (video_frame_info_t*)data;
       dispgfx_widget_t *p_dispwidget         = (dispgfx_widget_t*)user_data;
@@ -690,7 +671,6 @@ static void gfx_widget_generic_message_frame(void *data, void *user_data)
       gfx_display_t *p_disp                  = (gfx_display_t*)video_info->disp_userdata;
       gfx_widget_font_data_t *font_msg_queue = &p_dispwidget->gfx_widget_fonts.msg_queue;
       size_t msg_queue_size                  = p_dispwidget->current_msgs_size;
-      bool styled                            = p_dispwidget->style.enabled;
 
       /* Determine status-dependent opacity/position
        * values */
@@ -726,85 +706,62 @@ static void gfx_widget_generic_message_frame(void *data, void *user_data)
       /* Draw widget */
       if (widget_alpha > 0.0f)
       {
-         if (styled)
-         {
-            float surface[16];
-            memcpy(surface, p_dispwidget->style.surface, sizeof(surface));
-            gfx_display_set_alpha(surface,
-                  p_dispwidget->style.opacity * widget_alpha);
-            gfx_widgets_draw_box(p_dispwidget, p_disp, userdata,
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  state->bg_x, bg_y, state->bg_width, state->bg_height,
-                  p_dispwidget->style.pill
-                        ? state->bg_height / 2 : p_dispwidget->style_corner,
-                  surface);
-            text_color = COLOR_TEXT_ALPHA(p_dispwidget->style.text,
-                  (unsigned)(widget_alpha * 255.0f));
-            progress_color = COLOR_TEXT_ALPHA(
-                  p_dispwidget->style.text_secondary,
-                  (unsigned)(widget_alpha * 255.0f));
-         }
-         else
-         {
-            /* Set opacity */
-            gfx_display_set_alpha(state->bg_color, widget_alpha);
-            gfx_display_set_alpha(state->frame_color, widget_alpha);
-            text_color = COLOR_TEXT_ALPHA(state->text_color,
-                  (unsigned)(widget_alpha * 255.0f));
-            progress_color = COLOR_TEXT_ALPHA(state->text_color,
-                  (unsigned)(widget_alpha * 128.0f));
+         /* Set opacity */
+         gfx_display_set_alpha(state->bg_color, widget_alpha);
+         gfx_display_set_alpha(state->frame_color, widget_alpha);
+         text_color = COLOR_TEXT_ALPHA(state->text_color,
+               (unsigned)(widget_alpha * 255.0f));
 
-            /* Background */
-            gfx_display_draw_quad(
-                  p_disp,
-                  userdata,
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  state->bg_x,
-                  bg_y,
-                  VIDEO_SCALE_PACK(state->bg_width, state->bg_height),
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  state->bg_color,
-                  NULL);
+         /* Background */
+         gfx_display_draw_quad(
+               p_disp,
+               userdata,
+               VIDEO_SCALE_PACK(video_width, video_height),
+               state->bg_x,
+               bg_y,
+               VIDEO_SCALE_PACK(state->bg_width, state->bg_height),
+               VIDEO_SCALE_PACK(video_width, video_height),
+               state->bg_color,
+               NULL);
 
-            /* Frame */
+         /* Frame */
 
-            /* > Top */
-            gfx_display_draw_quad(
-                  p_disp,
-                  userdata,
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  state->bg_x - (float)state->frame_width,
-                  bg_y - (float)state->frame_width,
-                  VIDEO_SCALE_PACK(state->bg_width + (state->frame_width * 2),
-                        state->frame_width),
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  state->frame_color,
-                  NULL);
+         /* > Top */
+         gfx_display_draw_quad(
+               p_disp,
+               userdata,
+               VIDEO_SCALE_PACK(video_width, video_height),
+               state->bg_x - (float)state->frame_width,
+               bg_y - (float)state->frame_width,
+               VIDEO_SCALE_PACK(state->bg_width + (state->frame_width * 2),
+                     state->frame_width),
+               VIDEO_SCALE_PACK(video_width, video_height),
+               state->frame_color,
+               NULL);
 
-            /* > Left */
-            gfx_display_draw_quad(
-                  p_disp,
-                  userdata,
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  state->bg_x - (float)state->frame_width,
-                  bg_y,
-                  VIDEO_SCALE_PACK(state->frame_width, state->bg_height),
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  state->frame_color,
-                  NULL);
+         /* > Left */
+         gfx_display_draw_quad(
+               p_disp,
+               userdata,
+               VIDEO_SCALE_PACK(video_width, video_height),
+               state->bg_x - (float)state->frame_width,
+               bg_y,
+               VIDEO_SCALE_PACK(state->frame_width, state->bg_height),
+               VIDEO_SCALE_PACK(video_width, video_height),
+               state->frame_color,
+               NULL);
 
-            /* > Right */
-            gfx_display_draw_quad(
-                  p_disp,
-                  userdata,
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  state->bg_x + (float)state->bg_width,
-                  bg_y,
-                  VIDEO_SCALE_PACK(state->frame_width, state->bg_height),
-                  VIDEO_SCALE_PACK(video_width, video_height),
-                  state->frame_color,
-                  NULL);
-         }
+         /* > Right */
+         gfx_display_draw_quad(
+               p_disp,
+               userdata,
+               VIDEO_SCALE_PACK(video_width, video_height),
+               state->bg_x + (float)state->bg_width,
+               bg_y,
+               VIDEO_SCALE_PACK(state->frame_width, state->bg_height),
+               VIDEO_SCALE_PACK(video_width, video_height),
+               state->frame_color,
+               NULL);
 
          /* Message */
          gfx_widgets_draw_text(
@@ -825,7 +782,8 @@ static void gfx_widget_generic_message_frame(void *data, void *user_data)
                         - (float)state->text_padding,
                   text_y,
                   VIDEO_SCALE_PACK(video_width, video_height),
-                  progress_color,
+                  COLOR_TEXT_ALPHA(state->text_color,
+                        (unsigned)(widget_alpha * 128.0f)),
                   TEXT_ALIGN_RIGHT,
                   true);
 

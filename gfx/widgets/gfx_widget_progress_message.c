@@ -260,38 +260,6 @@ static void gfx_widget_progress_message_layout(
    state->bar_max_width                       = state->bar_bg_width - (unsigned)((bar_padding * 2.0f) + 0.5f);
    state->bar_x                               = state->bar_bg_x + bar_padding;
    state->bar_y                               = state->bar_bg_y + bar_padding;
-
-   /* A style's card: centred above the bottom edge, the message over a
-    * thin bar */
-   if (p_dispwidget->style.enabled)
-   {
-      gfx_widget_font_data_t *font            = GFX_WIDGETS_NOTICE_FONT(p_dispwidget);
-      unsigned padding                        = p_dispwidget->notice_padding;
-      unsigned line_height                    = font->line_height;
-      unsigned gap                            = line_height / 2;
-
-      state->bar_bg_height                    = line_height / 3;
-      if (state->bar_bg_height < 2)
-         state->bar_bg_height                 = 2;
-      state->widget_width                     = last_video_width * 0.6f;
-      state->widget_height                    = padding * 2 + line_height
-            + gap + state->bar_bg_height;
-      state->widget_x                         = (float)(last_video_width
-            - state->widget_width) * 0.5f;
-      state->widget_y                         = (float)(last_video_height
-            - p_dispwidget->style_inset - state->widget_height);
-      state->text_x                           = state->widget_x + padding;
-      state->text_y                           = state->widget_y + padding
-            + line_height * 0.5f + font->line_centre_offset;
-      state->bar_bg_width                     = state->widget_width - padding * 2;
-      state->bar_bg_x                         = state->text_x;
-      state->bar_bg_y                         = state->widget_y + padding
-            + line_height + gap;
-      state->bar_height                       = state->bar_bg_height;
-      state->bar_max_width                    = state->bar_bg_width;
-      state->bar_x                            = state->bar_bg_x;
-      state->bar_y                            = state->bar_bg_y;
-   }
 }
 
 /* Widget frame() */
@@ -302,7 +270,6 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
 
    if (state->active)
    {
-      float style_colors[3][16];
       video_frame_info_t *video_info       = (video_frame_info_t*)data;
       dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
 
@@ -310,61 +277,42 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
       unsigned video_height                = VIDEO_SCALE_H(video_info->dims);
       void *userdata                       = video_info->userdata;
       gfx_display_t *p_disp                = (gfx_display_t*)video_info->disp_userdata;
-      bool styled                          = p_dispwidget->style.enabled;
 
       float *backdrop_color                = p_dispwidget->backdrop_orig;
-      float *bar_bg_color                  = state->bar_bg_color;
-      unsigned text_color                  = COLOR_TEXT_ALPHA(styled
-            ? p_dispwidget->style.text : 0xFFFFFFFF,
-            (unsigned)(state->alpha * 255.0f));
-      unsigned radius                      = 0;
+      unsigned text_color                  = COLOR_TEXT_ALPHA(0xFFFFFFFF, (unsigned)(state->alpha * 255.0f));
 
-      gfx_widget_font_data_t *font_regular = GFX_WIDGETS_NOTICE_FONT(p_dispwidget);
+      gfx_widget_font_data_t *font_regular = &p_dispwidget->gfx_widget_fonts.regular;
       size_t msg_queue_size                = p_dispwidget->current_msgs_size;
       unsigned bar_width                   = state->bar_max_width;
       float *bar_color                     = state->bar_disabled_color;
 
       /* Draw backdrop */
-      if (styled)
-      {
-         memcpy(style_colors[0], p_dispwidget->style.surface, sizeof(style_colors[0]));
-         GFX_WIDGETS_SET_RGB(style_colors[1], p_dispwidget->style.text >> 8);
-         memcpy(style_colors[2], p_dispwidget->style.accent, sizeof(style_colors[2]));
-         backdrop_color                    = style_colors[0];
-         bar_bg_color                      = style_colors[1];
-         gfx_display_set_alpha(backdrop_color, state->alpha
-               * p_dispwidget->style.opacity);
-         gfx_display_set_alpha(bar_bg_color, state->alpha * 0.2f);
-         radius                            = state->bar_height / 2;
-      }
-      else
-         gfx_display_set_alpha(backdrop_color, state->alpha * DEFAULT_BACKDROP);
+      gfx_display_set_alpha(backdrop_color, state->alpha * DEFAULT_BACKDROP);
 
-      gfx_widgets_draw_box(
-            p_dispwidget,
+      gfx_display_draw_quad(
             p_disp,
             userdata,
             VIDEO_SCALE_PACK(video_width, video_height),
             state->widget_x,
             state->widget_y,
-            state->widget_width, state->widget_height,
-            styled ? p_dispwidget->style_corner : 0,
-            backdrop_color);
+            VIDEO_SCALE_PACK(state->widget_width, state->widget_height),
+            VIDEO_SCALE_PACK(video_width, video_height),
+            backdrop_color,
+            NULL);
 
       /* Draw progress bar background */
-      if (!styled)
-         gfx_display_set_alpha(bar_bg_color, state->alpha);
+      gfx_display_set_alpha(state->bar_bg_color, state->alpha);
 
-      gfx_widgets_draw_box(
-            p_dispwidget,
+      gfx_display_draw_quad(
             p_disp,
             userdata,
             VIDEO_SCALE_PACK(video_width, video_height),
             state->bar_bg_x,
             state->bar_bg_y,
-            state->bar_bg_width, state->bar_bg_height,
-            radius,
-            bar_bg_color);
+            VIDEO_SCALE_PACK(state->bar_bg_width, state->bar_bg_height),
+            VIDEO_SCALE_PACK(video_width, video_height),
+            state->bar_bg_color,
+            NULL);
 
       /* Draw progress bar */
       if (state->progress >= 0)
@@ -373,25 +321,21 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
          if (bar_width > state->bar_max_width)
             bar_width = state->bar_max_width;
 
-         bar_color = styled ? style_colors[2] : state->bar_color;
+         bar_color = state->bar_color;
       }
 
-      /* Indeterminate: a style shows the track alone */
-      if (!styled || state->progress >= 0)
-      {
-         gfx_display_set_alpha(bar_color, state->alpha);
+      gfx_display_set_alpha(bar_color, state->alpha);
 
-         gfx_widgets_draw_box(
-               p_dispwidget,
-               p_disp,
-               userdata,
-               VIDEO_SCALE_PACK(video_width, video_height),
-               state->bar_x,
-               state->bar_y,
-               bar_width, state->bar_height,
-               radius,
-               bar_color);
-      }
+      gfx_display_draw_quad(
+            p_disp,
+            userdata,
+            VIDEO_SCALE_PACK(video_width, video_height),
+            state->bar_x,
+            state->bar_y,
+            VIDEO_SCALE_PACK(bar_width, state->bar_height),
+            VIDEO_SCALE_PACK(video_width, video_height),
+            bar_color,
+            NULL);
 
       /* Draw message text */
       gfx_widgets_draw_text(
@@ -401,7 +345,7 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
             state->text_y,
             VIDEO_SCALE_PACK(video_width, video_height),
             text_color,
-            styled ? TEXT_ALIGN_LEFT : TEXT_ALIGN_CENTER,
+            TEXT_ALIGN_CENTER,
             true);
 
       /* If the message queue is active, must flush the

@@ -257,12 +257,6 @@ static void gfx_widget_libretro_message_layout(
    state->bg_x         = (float)state->text_padding * 2.0f;
    state->bg_y_start   = (float)last_video_height + (float)state->frame_width;
    state->bg_y_end     = (float)last_video_height - (float)state->bg_height;
-   /* A style's pill keeps off the bottom left corner */
-   if (p_dispwidget->style.enabled)
-   {
-      state->bg_x      = (float)p_dispwidget->style_inset;
-      state->bg_y_end -= (float)p_dispwidget->style_inset;
-   }
    state->text_x       = state->bg_x + (float)state->text_padding;
    state->text_y_start = state->bg_y_start + ((float)state->bg_height * 0.5f) +
          (float)font_msg_queue->line_centre_offset;
@@ -441,20 +435,7 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
       }
 
       /* Draw background */
-      if (bg_alpha > 0.0f && p_dispwidget->style.enabled)
-      {
-         float surface[16];
-         memcpy(surface, p_dispwidget->style.surface, sizeof(surface));
-         gfx_display_set_alpha(surface, p_dispwidget->style.opacity
-               * bg_alpha / DEFAULT_BACKDROP);
-         gfx_widgets_draw_box(p_dispwidget, p_disp, userdata,
-               VIDEO_SCALE_PACK(video_width, video_height),
-               state->bg_x, bg_y, state->bg_width, state->bg_height,
-               p_dispwidget->style.pill
-                     ? state->bg_height / 2 : p_dispwidget->style_corner,
-               surface);
-      }
-      else if (bg_alpha > 0.0f)
+      if (bg_alpha > 0.0f)
       {
          /* Set opacity
           * > Note: Background and frame have the
@@ -514,8 +495,7 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
       if (text_alpha > 0.0f)
       {
          /* Set opacity */
-         text_color = COLOR_TEXT_ALPHA(p_dispwidget->style.enabled
-               ? p_dispwidget->style.text : state->text_color,
+         text_color = COLOR_TEXT_ALPHA(state->text_color,
                (unsigned)(text_alpha * 255.0f));
 
          /* Draw message */

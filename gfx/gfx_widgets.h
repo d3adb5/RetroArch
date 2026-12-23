@@ -62,24 +62,6 @@
 #define ICON_COLOR_BLUE   0x208BD8
 #define ICON_COLOR_YELLOW 0xD8BA20
 
-/* Sets a quad colour's RGB, keeping its alpha */
-#define GFX_WIDGETS_SET_RGB(color, hex) \
-do \
-{ \
-   unsigned _c; \
-   for (_c = 0; _c < 16; _c += 4) \
-   { \
-      (color)[_c]     = HEX_R(hex); \
-      (color)[_c + 1] = HEX_G(hex); \
-      (color)[_c + 2] = HEX_B(hex); \
-   } \
-} while (0)
-
-/* The font notices take their size from, with a notification style
- * or without */
-#define GFX_WIDGETS_NOTICE_FONT(p_dispwidget) \
-   (&(p_dispwidget)->gfx_widget_fonts.regular)
-
 RETRO_BEGIN_DECLS
 
 enum gfx_widgets_icon
@@ -190,23 +172,6 @@ typedef struct
    gfx_widget_font_data_t msg_queue;
 } gfx_widget_fonts_t;
 
-/* A notification style (notification_style_path): surface and text
- * colours, corner and text size. Disabled, every widget draws as
- * without one. */
-typedef struct
-{
-   float surface[16];        /* background at its opacity */
-   float accent[16];
-   uint32_t text;            /* 0xRRGGBBAA, as TEXT_COLOR_INFO */
-   uint32_t text_secondary;
-   uint32_t background;      /* 0xRRGGBB */
-   float opacity;
-   float corner;             /* dp */
-   float text_size;          /* sp: the message font's size, the dp's measure */
-   bool enabled;
-   bool pill;                /* one-line notices round-ended */
-} gfx_widget_style_t;
-
 typedef struct disp_widget_msg
 {
    char *msg;
@@ -285,8 +250,6 @@ typedef struct dispgfx_widget
 #endif
    gfx_surface_t *gfx_widgets_icons_textures[
    MENU_WIDGETS_ICON_LAST];
-   /* A white disc, the corners of gfx_widgets_draw_box() */
-   gfx_surface_t *corner_mask;
    uintptr_t gfx_widgets_generic_tag;
 
    size_t current_msgs_size;
@@ -323,16 +286,6 @@ typedef struct dispgfx_widget
    unsigned msg_queue_task_text_start_x;
    unsigned divider_width_1px;
 
-   /* simple_widget_* for the notice font: equal to them without a
-    * style */
-   unsigned notice_padding;
-   unsigned notice_height;
-   /* Under a style, in pixels: its corner, the space kept from the
-    * screen's edges and between notices */
-   unsigned style_corner;
-   unsigned style_inset;
-   unsigned style_gap;
-
    float last_scale_factor;
    float backdrop_orig[16];
    float msg_queue_bg[16];
@@ -340,9 +293,6 @@ typedef struct dispgfx_widget
 #ifdef HAVE_TRANSLATE
    unsigned ai_service_overlay_dims;
 #endif
-
-   /* The widgets' owner's copy, taken at layout */
-   gfx_widget_style_t style;
 
    uint8_t flags;
    /* Kept next to 'flags' rather than at the end of the struct.  It is
@@ -471,18 +421,6 @@ void gfx_widgets_flush_text(
       unsigned video_dims,
       gfx_widget_font_data_t* font_data);
 
-/* A box of @color; with @radius, in pixels, its corners rounded. A
- * radius of 0 draws gfx_display_draw_quad()'s square. */
-void gfx_widgets_draw_box(
-      dispgfx_widget_t *p_dispwidget,
-      gfx_display_t *p_disp,
-      void *userdata,
-      unsigned video_dims,
-      int x, int y,
-      unsigned width, unsigned height,
-      unsigned radius,
-      float *color);
-
 typedef struct gfx_widget gfx_widget_t;
 
 bool gfx_widgets_init(
@@ -507,11 +445,6 @@ void gfx_widgets_deinit_async(void);
  * init it put off is due again. */
 bool gfx_widgets_poll_teardown(void);
 #endif
-
-/* Main thread: reads the notification style file again if it changed,
- * for the widgets' owner to take at its next layout. Called where a
- * notice is about to show, never per frame. */
-void gfx_widgets_style_check(void);
 
 /* Reloads the widgets' icons and fonts from the assets directory, for
  * when the files there have changed under a running video driver. */

@@ -176,12 +176,6 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       gfx_display_t* p_disp                = (gfx_display_t*)video_info->disp_userdata;
       gfx_display_ctx_driver_t* dispctx    = p_disp->dispctx;
       dispgfx_widget_t* p_dispwidget       = (dispgfx_widget_t*)userdata;
-      gfx_widget_font_data_t* font         = GFX_WIDGETS_NOTICE_FONT(p_dispwidget);
-      bool styled                          = p_dispwidget->style.enabled;
-      /* A style's card holds the badge inside a margin */
-      unsigned badge_margin       = styled
-            ? (p_dispwidget->notice_padding * 3) / 4 : 0;
-      unsigned badge_size         = state->height - badge_margin * 2;
 
       unsigned screen_padding_x   = 0;
       unsigned screen_padding_y   = 0;
@@ -236,19 +230,6 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       gfx_display_set_alpha(p_dispwidget->backdrop_orig, DEFAULT_BACKDROP);
       gfx_display_set_alpha(pure_white, 1.0f);
 
-      /* One card under the badge and the text unfolding beside it */
-      if (styled)
-      {
-         float surface[16];
-         memcpy(surface, p_dispwidget->style.surface, sizeof(surface));
-         gfx_display_set_alpha(surface, p_dispwidget->style.opacity);
-         gfx_widgets_draw_box(p_dispwidget, p_disp, video_info->userdata,
-               VIDEO_SCALE_PACK(video_width, video_height),
-               screen_pos_x, screen_pos_y,
-               state->height + (unsigned)((float)state->width * state->unfold),
-               state->height, p_dispwidget->style_corner, surface);
-      }
-
       /* Badge wasn't ready. See if it's become available */
       if (!state->queue[state->queue_read_index].badge &&
          state->queue[state->queue_read_index].badge_name)
@@ -261,17 +242,16 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       if (!state->queue[state->queue_read_index].badge)
       {
          /* Backdrop */
-         if (!styled)
-            gfx_display_draw_quad(
-               p_disp,
-               video_info->userdata,
-               VIDEO_SCALE_PACK(video_width, video_height),
-               screen_pos_x,
-               screen_pos_y,
-               VIDEO_SCALE_PACK(state->height, state->height),
-               VIDEO_SCALE_PACK(video_width, video_height),
-               p_dispwidget->backdrop_orig,
-               NULL);
+         gfx_display_draw_quad(
+            p_disp,
+            video_info->userdata,
+            VIDEO_SCALE_PACK(video_width, video_height),
+            screen_pos_x,
+            screen_pos_y,
+            VIDEO_SCALE_PACK(state->height, state->height),
+            VIDEO_SCALE_PACK(video_width, video_height),
+            p_dispwidget->backdrop_orig,
+            NULL);
 
          /* Icon */
          if (GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[MENU_WIDGETS_ICON_ACHIEVEMENT]))
@@ -282,11 +262,11 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
                video_info->userdata,
                p_disp,
                VIDEO_SCALE_PACK(video_width, video_height),
-               VIDEO_SCALE_PACK(badge_size, badge_size),
+               VIDEO_SCALE_PACK(state->height, state->height),
                GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[
                   MENU_WIDGETS_ICON_ACHIEVEMENT]),
-               screen_pos_x + badge_margin,
-               screen_pos_y + badge_margin,
+               screen_pos_x,
+               screen_pos_y,
                0.0f, /* rad */
                1.0f, /* cos(rad)   = cos(0)  = 1.0f */
                0.0f, /* sine(rad)  = sine(0) = 0.0f */
@@ -299,17 +279,16 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       else
       {
          /* Backdrop */
-         if (!styled)
-            gfx_display_draw_quad(
-               p_disp,
-               video_info->userdata,
-               VIDEO_SCALE_PACK(video_width, video_height),
-               screen_pos_x,
-               screen_pos_y,
-               VIDEO_SCALE_PACK(state->height, state->height),
-               VIDEO_SCALE_PACK(video_width, video_height),
-               p_dispwidget->backdrop_orig,
-               NULL);
+         gfx_display_draw_quad(
+            p_disp,
+            video_info->userdata,
+            VIDEO_SCALE_PACK(video_width, video_height),
+            screen_pos_x,
+            screen_pos_y,
+            VIDEO_SCALE_PACK(state->height, state->height),
+            VIDEO_SCALE_PACK(video_width, video_height),
+            p_dispwidget->backdrop_orig,
+            NULL);
 
          gfx_display_blend_begin(dispctx, video_info->userdata);
 
@@ -317,10 +296,10 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
             video_info->userdata,
             p_disp,
             VIDEO_SCALE_PACK(video_width, video_height),
-            VIDEO_SCALE_PACK(badge_size, badge_size),
+            VIDEO_SCALE_PACK(state->height, state->height),
             GFX_SURFACE_HANDLE(state->queue[state->queue_read_index].badge),
-            screen_pos_x + badge_margin,
-            screen_pos_y + badge_margin,
+            screen_pos_x,
+            screen_pos_y,
             0.0f, /* rad */
             1.0f, /* cos(rad)   = cos(0)  = 1.0f */
             0.0f, /* sine(rad)  = sine(0) = 0.0f */
@@ -343,29 +322,28 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       }
 
       /* Backdrop */
-      if (!styled)
-         gfx_display_draw_quad(
-            p_disp,
-            video_info->userdata,
-            VIDEO_SCALE_PACK(video_width, video_height),
-            screen_pos_x + state->height,
-            screen_pos_y,
-            VIDEO_SCALE_PACK(state->width, state->height),
-            VIDEO_SCALE_PACK(video_width, video_height),
-            p_dispwidget->backdrop_orig,
-            NULL);
+      gfx_display_draw_quad(
+         p_disp,
+         video_info->userdata,
+         VIDEO_SCALE_PACK(video_width, video_height),
+         screen_pos_x + state->height,
+         screen_pos_y,
+         VIDEO_SCALE_PACK(state->width, state->height),
+         VIDEO_SCALE_PACK(video_width, video_height),
+         p_dispwidget->backdrop_orig,
+         NULL);
 
       /* Title */
       gfx_widgets_draw_text(
-         font,
+         &p_dispwidget->gfx_widget_fonts.regular,
          state->queue[state->queue_read_index].title,
          screen_pos_x + state->height - text_unfold_offset
-         + p_dispwidget->notice_padding,
+         + p_dispwidget->simple_widget_padding,
          screen_pos_y
-         + font->line_height
-         + font->line_ascender,
+         + p_dispwidget->gfx_widget_fonts.regular.line_height
+         + p_dispwidget->gfx_widget_fonts.regular.line_ascender,
          VIDEO_SCALE_PACK(video_width, video_height),
-         styled ? p_dispwidget->style.text_secondary : TEXT_COLOR_FAINT,
+         TEXT_COLOR_FAINT,
          TEXT_ALIGN_LEFT,
          true);
 
@@ -373,22 +351,22 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
 
       /* TODO: is a ticker necessary ? */
       gfx_widgets_draw_text(
-         font,
+         &p_dispwidget->gfx_widget_fonts.regular,
          state->queue[state->queue_read_index].subtitle,
          screen_pos_x + state->height - text_unfold_offset
-         + p_dispwidget->notice_padding,
+         + p_dispwidget->simple_widget_padding,
          screen_pos_y + state->height
-         - font->line_height
-         - font->line_descender,
+         - p_dispwidget->gfx_widget_fonts.regular.line_height
+         - p_dispwidget->gfx_widget_fonts.regular.line_descender,
          VIDEO_SCALE_PACK(video_width, video_height),
-         styled ? p_dispwidget->style.text : TEXT_COLOR_INFO,
+         TEXT_COLOR_INFO,
          TEXT_ALIGN_LEFT,
          true);
 
       if (is_folding)
       {
          gfx_widgets_flush_text(VIDEO_SCALE_PACK(video_width, video_height),
-            font);
+            &p_dispwidget->gfx_widget_fonts.regular);
 
          if (dispctx && dispctx->scissor_end)
             dispctx->scissor_end(video_info->userdata,
@@ -581,18 +559,16 @@ static void gfx_widget_achievement_popup_start(
    const dispgfx_widget_t* p_dispwidget = (const dispgfx_widget_t*)
       state->dispwidget_ptr;
 
-   const gfx_widget_font_data_t* font   = GFX_WIDGETS_NOTICE_FONT(p_dispwidget);
-
-   state->height = font->line_height * 4.0f;
+   state->height = p_dispwidget->gfx_widget_fonts.regular.line_height * 4.0f;
    state->width = MAX(
       font_driver_get_message_width(
-         font->font,
+         p_dispwidget->gfx_widget_fonts.regular.font,
          state->queue[state->queue_read_index].title, strlen(state->queue[state->queue_read_index].title), 1.0f),
       font_driver_get_message_width(
-         font->font,
+         p_dispwidget->gfx_widget_fonts.regular.font,
          state->queue[state->queue_read_index].subtitle, strlen(state->queue[state->queue_read_index].subtitle), 1.0f)
    );
-   state->width += p_dispwidget->notice_padding * 2;
+   state->width += p_dispwidget->simple_widget_padding * 2;
    state->unfold = 0.0f;
    state->slide_h = 0.0f;
    state->slide_v = 0.0f;
