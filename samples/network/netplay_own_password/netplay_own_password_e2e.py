@@ -33,6 +33,10 @@ REJOINS  = "[Netplay] Joining again to ask for the room's"
 JOINED   = "[Netplay] Connected to:"
 WRONG    = "tried to connect with the wrong password"
 GOT      = "[Netplay] Got connection from"
+# The host: listening, or its port went to another process meanwhile
+HOSTING  = "[Netplay] You have joined as player"
+NO_PORT  = "[Netplay] Failed to bind port"
+PORTS    = 5
 
 
 def free_port():
@@ -71,6 +75,16 @@ def read(path):
 
 def run(retroarch, core, label, room, own, asked, want):
     """@want: the client's and the host's lines, each with its count"""
+    for _ in range(PORTS):
+        fails = attempt(retroarch, core, label, room, own, asked, want)
+        if fails is not None:
+            return fails
+        print("[info] %s: the port was taken, another one" % label)
+    return ["%s: no port for the host in %d tries" % (label, PORTS)]
+
+
+def attempt(retroarch, core, label, room, own, asked, want):
+    """None when the host lost its port to another process: try again"""
     d     = tempfile.mkdtemp(prefix="netplay_own_password_")
     port  = free_port()
     fails = []
@@ -87,10 +101,20 @@ def run(retroarch, core, label, room, own, asked, want):
              "--host", "--port", str(port)],
             env=dict(env, NETPLAY_E2E_LOG=host_log),
             stdout=open(host_txt, "w"), stderr=subprocess.STDOUT))
+        # A client that comes before the host listens is turned away
         deadline = time.time() + START_S
-        while time.time() < deadline and not (
-                os.path.exists(host_log) and os.path.getsize(host_log) > 0):
+        while time.time() < deadline and procs[0].poll() is None:
+            text = read(host_txt)
+            if NO_PORT in text:
+                return None
+            if HOSTING in text:
+                break
             time.sleep(0.1)
+        else:
+            if NO_PORT in read(host_txt):
+                return None
+            print("[info] %s: failed" % label)
+            return ["%s: the host did not start" % label]
 
         client_env = dict(env, NETPLAY_E2E_LOG=os.path.join(d, "client.log"))
         if asked:
