@@ -19,8 +19,8 @@ device ids, addresses, home paths or personal details in code, docs or commit me
 - Android C code: frontend/drivers/android_retroid.c, included by platform_unix.c, holds the netplay extras (options for
   the parse through rarch_main_wrap's append_args), android_session_poll (called by runloop.c) and the achievement
   reports (called by cheevos.c). platform_unix.c keeps the method ids and one call. Test: `make check` in
-  samples/frontend/android_retroid, against stand-ins for Java; `./android_retroid_test log` prints the calls, to compare
-  two versions.
+  samples/frontend/android_retroid, against stand-ins for Java; `./android_retroid_test log` prints the calls, to
+  compare two versions.
 - Sessions: input_hotkeys_describe (input_driver.c), android_session_poll, RetroSessions.java. They tell Retroid Tools
   what runs (retroid-client docs/SESSIONS.md); capabilities and achievement reports as in its docs/CAPABILITIES.md.
   Without Retroid Tools or Cocoon Imago nothing happens.
