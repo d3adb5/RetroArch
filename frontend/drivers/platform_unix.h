@@ -377,6 +377,7 @@ struct android_app
    jmethodID announceSession;
    jmethodID reportAchievement;
    jmethodID netplayPasswordAsk;
+   jmethodID netplayLauncherKnown;
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    jmethodID addSafeStartShortcut;
 #endif

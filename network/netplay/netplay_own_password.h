@@ -28,7 +28,8 @@ RETRO_BEGIN_DECLS
  * be handed a hash of the password to guess at. A refused answer redoes
  * the join once, with the dialog.
  *
- * Asked by the Android launch extra NETPLAY_OWN_PASSWORD, or elsewhere by
+ * Asked by the Android launch extra NETPLAY_OWN_PASSWORD (a known
+ * launcher's only: the room gets a hash of it), or elsewhere by
  * the environment variable RETROARCH_NETPLAY_OWN_PASSWORD for the first
  * join of the run.
  *

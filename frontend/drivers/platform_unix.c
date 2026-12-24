@@ -2974,6 +2974,17 @@ static bool android_env_netplay_extra(JNIEnv *env, struct android_app *app,
    return value && android_env_jstring_copy(env, value, s, len, name);
 }
 
+/* Whether that intent's NETPLAY_PASSWORD_ASK is a known launcher's */
+static bool android_netplay_launcher_known(JNIEnv *env, jobject intent)
+{
+   jboolean ret = JNI_FALSE;
+   if (!g_android || !g_android->netplayLauncherKnown)
+      return false;
+   CALL_BOOLEAN_METHOD_PARAM(env, ret, g_android->activity->clazz,
+         g_android->netplayLauncherKnown, intent);
+   return ret == JNI_TRUE;
+}
+
 #ifdef HAVE_NETWORKING
 /* Whether the launcher asks the user for a room's password itself
  * (NETPLAY_PASSWORD_ASK); with @send, tells it to do so now */
@@ -3037,6 +3048,15 @@ static void android_env_netplay(JNIEnv *env, struct android_app *app,
          && android_env_netplay_extra(env, app, intent,
             "NETPLAY_OWN_PASSWORD", flag, sizeof(flag))
          && !string_is_equal(flag, "false");
+      /* The answer gives the room a hash of it, and any app can send
+       * that extra: the user is asked unless a known launcher did */
+      if (own_password && !android_netplay_launcher_known(env, intent))
+      {
+         own_password = false;
+         __android_log_print(ANDROID_LOG_WARN, "RetroArch",
+               "[ENV] NETPLAY_OWN_PASSWORD ignored:"
+               " not from a known launcher.\n");
+      }
       /* NETPLAY_PASSWORD: or with this one. Never logged. */
       if (args->netplay_connect && !host)
          android_env_netplay_extra(env, app, intent,
@@ -3966,6 +3986,8 @@ static void frontend_unix_init(void *data)
          "Ljava/lang/String;IZJLjava/lang/String;)V");
    GET_METHOD_ID(env, android_app->netplayPasswordAsk, class,
          "netplayPasswordAsk", "(Z)Z");
+   GET_METHOD_ID(env, android_app->netplayLauncherKnown, class,
+         "netplayLauncherKnown", "(Landroid/content/Intent;)Z");
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    GET_METHOD_ID(env, android_app->addSafeStartShortcut, class,
          "addSafeStartShortcut", "()V");

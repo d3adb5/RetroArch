@@ -1469,6 +1469,13 @@ public class RetroActivityCommon extends NativeActivity
     return RetroNetplayPassword.ask(getIntent(), send);
   }
 
+  /* Called by the launch's parse, before it takes NETPLAY_OWN_PASSWORD:
+   * for the intent that had it, as a newer one may replace getIntent()'s. */
+  public boolean netplayLauncherKnown(Intent intent)
+  {
+    return RetroNetplayPassword.launcherKnown(this, intent);
+  }
+
   /** Use one volume list so a mount change cannot shift indices mid-read. */
   public String[] getVolumePaths()
   {
