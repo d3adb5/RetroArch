@@ -66,12 +66,6 @@
 #include <vfs/vfs_implementation_saf.h>
 #include "../../menu/menu_cbs.h"
 #endif
-#include "../../runloop.h"
-#include "../../gfx/video_driver.h"
-#ifdef HAVE_NETWORKING
-#include "../../network/netplay/netplay.h"
-#include "../../network/netplay/netplay_own_password.h"
-#endif
 #endif
 
 #if defined(DINGUX)
@@ -117,6 +111,9 @@
 #endif
 
 #include "platform_unix.h"
+#ifdef ANDROID
+#include "android_retroid.c"
+#endif
 
 #ifdef WEBOS
 #include <formats/rjson.h>
@@ -171,29 +168,6 @@ static struct android_app *g_android_early = NULL;
 unsigned storage_permissions             = 0;
 struct android_app *g_android            = NULL;
 static uint8_t g_platform_android_flags  = 0;
-
-/* Retroid Tools' session record: the hotkeys as last described, the
- * binds' count + 1 they were described at, what was last sent */
-static char android_session_hotkeys[1024];
-static unsigned android_session_gen;
-static char android_session_sent[PATH_MAX_LENGTH * 2 + 1280];
-static char android_session_next[PATH_MAX_LENGTH * 2 + 1280];
-static int64_t android_session_polled;
-
-/* Unlocks waiting for the runloop, which enters Java on the OS stack */
-struct android_achievement_report
-{
-   int64_t time_ms;
-   unsigned game_id;
-   unsigned id;
-   unsigned points;
-   bool hardcore;
-   char badge[16];
-   char title[256];
-   char description[256];
-};
-static struct android_achievement_report android_achievement_reports[8];
-static unsigned android_achievement_report_count;
 
 #ifdef HAVE_SAF
 static struct retro_vfs_authorized_location *android_vfs_authorized_locations = NULL;
@@ -2964,142 +2938,6 @@ static bool unix_find_packaged_dir(char *s, size_t len, const char *name)
 }
 #endif
 
-#ifdef ANDROID
-/* An intent's string extra, or false when it has none or an empty one */
-static bool android_env_netplay_extra(JNIEnv *env, struct android_app *app,
-      jobject intent, const char *name, char *s, size_t len)
-{
-   jstring value = android_env_string_extra(env, app, intent, name);
-   *s = '\0';
-   return value && android_env_jstring_copy(env, value, s, len, name);
-}
-
-/* Whether that intent's NETPLAY_PASSWORD_ASK is a known launcher's */
-static bool android_netplay_launcher_known(JNIEnv *env, jobject intent)
-{
-   jboolean ret = JNI_FALSE;
-   if (!g_android || !g_android->netplayLauncherKnown)
-      return false;
-   ret = (*env)->CallBooleanMethod(env, g_android->activity->clazz,
-         g_android->netplayLauncherKnown, intent);
-   /* What a call that threw returns is not defined: not known */
-   if (android_env_exception(env, "netplayLauncherKnown"))
-      return false;
-   return ret == JNI_TRUE;
-}
-
-#ifdef HAVE_NETWORKING
-/* Whether the launcher asks the user for a room's password itself
- * (NETPLAY_PASSWORD_ASK); with @send, tells it to do so now */
-static bool android_netplay_password_ask(bool send)
-{
-   jboolean ret = JNI_FALSE;
-   JNIEnv *env  = jni_thread_getenv();
-   if (!env || !g_android || !g_android->netplayPasswordAsk)
-      return false;
-   CALL_BOOLEAN_METHOD_PARAM(env, ret, g_android->activity->clazz,
-         g_android->netplayPasswordAsk, (jboolean)send);
-   return ret == JNI_TRUE;
-}
-
-static bool android_netplay_password_ask_now(void)
-{
-   return android_netplay_password_ask(true);
-}
-#endif
-
-/* Netplay to start with the content: NETPLAY_HOST hosts, NETPLAY_CONNECT
- * joins an address (a relay's, with NETPLAY_MITM_SESSION) */
-static void android_env_netplay(JNIEnv *env, struct android_app *app,
-      jobject intent, struct rarch_main_wrap *args)
-{
-   static char netplay_connect[256];
-   static char netplay_mitm_session[64];
-   static char netplay_port[8];
-   static char netplay_nick[NAME_MAX_LENGTH];
-   char flag[8];
-   char password[128];
-   char password_room[512];
-   bool host         = false;
-   bool own_password = false;
-
-   *password      = '\0';
-   *password_room = '\0';
-   if (args)
-   {
-      host = android_env_netplay_extra(env, app, intent,
-               "NETPLAY_HOST", flag, sizeof(flag))
-          && !string_is_equal(flag, "false");
-      if (host)
-         args->flags |= RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST;
-      if (android_env_netplay_extra(env, app, intent,
-            "NETPLAY_CONNECT", netplay_connect, sizeof(netplay_connect)))
-         args->netplay_connect = netplay_connect;
-      if (android_env_netplay_extra(env, app, intent,
-            "NETPLAY_MITM_SESSION", netplay_mitm_session,
-            sizeof(netplay_mitm_session)))
-         args->netplay_mitm_session = netplay_mitm_session;
-      if (android_env_netplay_extra(env, app, intent,
-            "NETPLAY_PORT", netplay_port, sizeof(netplay_port)))
-         args->netplay_port = netplay_port;
-      if (android_env_netplay_extra(env, app, intent,
-            "NETPLAY_NICK", netplay_nick, sizeof(netplay_nick)))
-         args->netplay_nick = netplay_nick;
-      /* NETPLAY_OWN_PASSWORD: that join answers a host's password
-       * request with the one set here */
-      own_password =
-            args->netplay_connect
-         && !host
-         && android_env_netplay_extra(env, app, intent,
-            "NETPLAY_OWN_PASSWORD", flag, sizeof(flag))
-         && !string_is_equal(flag, "false");
-      /* The answer gives the room a hash of it, and any app can send
-       * that extra: the user is asked unless a known launcher did */
-      if (own_password && !android_netplay_launcher_known(env, intent))
-      {
-         own_password = false;
-         __android_log_print(ANDROID_LOG_WARN, "RetroArch",
-               "[ENV] NETPLAY_OWN_PASSWORD ignored:"
-               " not from a known launcher.\n");
-      }
-      /* NETPLAY_PASSWORD: or with this one, for the room it names.
-       * Never logged. */
-      if (args->netplay_connect && !host
-            && android_env_netplay_extra(env, app, intent,
-               "NETPLAY_PASSWORD", password, sizeof(password)))
-         android_env_netplay_extra(env, app, intent,
-            "NETPLAY_PASSWORD_ROOM", password_room, sizeof(password_room));
-   }
-#ifdef HAVE_NETWORKING
-   {
-      netplay_own_password_word_t word = {0};
-      /* The question also takes the password off the activity's intent */
-      bool ask = android_netplay_password_ask(false);
-      if (args && args->netplay_connect && !host)
-      {
-         word.server     = args->netplay_connect;
-         word.session    = args->netplay_mitm_session;
-         word.port       = args->netplay_port
-            ? (unsigned)strtoul(args->netplay_port, NULL, 0) : 0;
-         word.given      = password;
-         word.given_room = password_room;
-         word.ask        = ask ? android_netplay_password_ask_now : NULL;
-         word.own        = own_password;
-      }
-      netplay_own_password_launch(&word);
-   }
-#endif
-   if (args && (host || args->netplay_connect))
-      __android_log_print(ANDROID_LOG_INFO,
-         "RetroArch", "[ENV] Netplay: %s%s%s.\n",
-         host ? "host" : "join ",
-         host ? "" : args->netplay_connect,
-         *password ? ", answering with the password given"
-         : own_password ? ", answering with the password set here" : "");
-   memset(password, 0, sizeof(password));
-}
-#endif
-
 static void frontend_unix_get_env(int *argc,
       char *argv[], void *data, void *params_data)
 {
@@ -4921,148 +4759,6 @@ end:
 #endif
 
 #ifdef ANDROID
-void android_achievement_unlocked(unsigned game_id, unsigned id,
-      const char *title, const char *description, const char *badge,
-      unsigned points, bool hardcore, int64_t time_ms)
-{
-   struct android_achievement_report *r;
-   if (android_achievement_report_count
-         >= ARRAY_SIZE(android_achievement_reports))
-      return;
-   r              = &android_achievement_reports[
-      android_achievement_report_count++];
-   r->time_ms     = time_ms;
-   r->game_id     = game_id;
-   r->id          = id;
-   r->points      = points;
-   r->hardcore    = hardcore;
-   strlcpy(r->badge, badge ? badge : "", sizeof(r->badge));
-   strlcpy(r->title, title ? title : "", sizeof(r->title));
-   strlcpy(r->description, description ? description : "",
-         sizeof(r->description));
-}
-
-static void android_achievements_flush(void)
-{
-   unsigned i;
-   JNIEnv *env;
-   const char *content;
-   jstring jcontent;
-
-   if (!android_achievement_report_count)
-      return;
-   if (     !g_android
-         || !g_android->reportAchievement
-         || !(env = jni_thread_getenv()))
-   {
-      android_achievement_report_count = 0;
-      return;
-   }
-   content  = path_get(RARCH_PATH_CONTENT);
-   jcontent = (*env)->NewStringUTF(env, content ? content : "");
-   for (i = 0; i < android_achievement_report_count; i++)
-   {
-      struct android_achievement_report *r = &android_achievement_reports[i];
-      jstring jtitle = (*env)->NewStringUTF(env, r->title);
-      jstring jdesc  = (*env)->NewStringUTF(env, r->description);
-      jstring jbadge = (*env)->NewStringUTF(env, r->badge);
-      CALL_VOID_METHOD_PARAM(env, g_android->activity->clazz,
-            g_android->reportAchievement, (jint)r->game_id, (jint)r->id,
-            jtitle, jdesc, jbadge, (jint)r->points, (jboolean)r->hardcore,
-            (jlong)r->time_ms, jcontent);
-      (*env)->DeleteLocalRef(env, jtitle);
-      (*env)->DeleteLocalRef(env, jdesc);
-      (*env)->DeleteLocalRef(env, jbadge);
-   }
-   (*env)->DeleteLocalRef(env, jcontent);
-   android_achievement_report_count = 0;
-}
-
-/* Tells Retroid Tools what runs and which buttons work its hotkeys
- * (SESSIONS.md there), on change and at most every 100 ms; the
- * hotkeys are described again when the binds changed, but not while
- * the menu, which counts a change each frame, is open */
-void android_session_poll(int64_t now_us)
-{
-   JNIEnv *env;
-   const char *state;
-   const char *core              = "";
-   const char *corename          = "";
-   const char *content           = "";
-   const char *netplay           = "";
-   bool menu                     = false;
-   double fps                    = 0;
-   unsigned gen;
-   runloop_state_t *runloop_st   = runloop_state_get_ptr();
-   bool idle                     = retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL);
-
-   android_achievements_flush();
-   if (!g_android || !g_android->announceSession)
-      return;
-   if (     android_session_polled
-         && now_us - android_session_polled < 100000)
-      return;
-   android_session_polled = now_us;
-
-#ifdef HAVE_MENU
-   menu = (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE) != 0;
-#endif
-   gen  = input_config_binds_generation() + 1;
-   if (!android_session_gen || (!menu && gen != android_session_gen))
-   {
-      input_hotkeys_describe(android_session_hotkeys,
-            sizeof(android_session_hotkeys));
-      android_session_gen = gen;
-   }
-
-   if (idle)
-      state = "idle";
-   else
-   {
-      state = (menu || (runloop_st->flags & RUNLOOP_FLAG_PAUSED))
-         ? "paused" : "active";
-      core     = path_basename(path_get(RARCH_PATH_CORE));
-      corename = runloop_st->system.info.library_name
-         ? runloop_st->system.info.library_name : "";
-      content  = path_get(RARCH_PATH_CONTENT);
-      fps      = video_state_get_ptr()->av_info.timing.fps;
-#ifdef HAVE_NETWORKING
-      if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
-         netplay = netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL)
-            ? "host"
-            : netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_CONNECTED, NULL)
-            ? "client" : "";
-#endif
-   }
-
-   snprintf(android_session_next, sizeof(android_session_next),
-         "%s\n%s\n%s\n%s\n%s\n%d\n%s\n%.3f", state, core, corename,
-         content ? content : "", android_session_hotkeys, menu, netplay, fps);
-   if (string_is_equal(android_session_next, android_session_sent))
-      return;
-   strlcpy(android_session_sent, android_session_next,
-         sizeof(android_session_sent));
-
-   if ((env = jni_thread_getenv()))
-   {
-      jstring jstate    = (*env)->NewStringUTF(env, state);
-      jstring jcore     = (*env)->NewStringUTF(env, core ? core : "");
-      jstring jcorename = (*env)->NewStringUTF(env, corename);
-      jstring jcontent  = (*env)->NewStringUTF(env, content ? content : "");
-      jstring jhotkeys  = (*env)->NewStringUTF(env, android_session_hotkeys);
-      jstring jnetplay  = (*env)->NewStringUTF(env, netplay);
-      CALL_VOID_METHOD_PARAM(env, g_android->activity->clazz,
-            g_android->announceSession, jstate, jcore, jcorename, jcontent,
-            jhotkeys, (jboolean)menu, jnetplay, (jdouble)fps);
-      (*env)->DeleteLocalRef(env, jstate);
-      (*env)->DeleteLocalRef(env, jcore);
-      (*env)->DeleteLocalRef(env, jcorename);
-      (*env)->DeleteLocalRef(env, jcontent);
-      (*env)->DeleteLocalRef(env, jhotkeys);
-      (*env)->DeleteLocalRef(env, jnetplay);
-   }
-}
-
 bool is_screen_reader_enabled(void)
 {
    JNIEnv *env = jni_thread_getenv();

@@ -7486,13 +7486,22 @@ static void lane_bundle_version_kept(void)
 void menu_content_environment_get(int *argc, char *argv[],
       void *args, void *params_data);
 
+static int launch_netplay_append(const char **argv, int argc, int max)
+{
+   CHECK(argc + 4 <= max, "no room for the launch's options: %d of %d", argc, max);
+   argv[argc++] = "--port";
+   argv[argc++] = "55123";
+   argv[argc++] = "--nick";
+   argv[argc++] = "launch-nick";
+   return argc;
+}
+
 static void launch_netplay_environ(int *argc, char *argv[],
       void *args, void *params_data)
 {
    struct rarch_main_wrap *wrap_args = (struct rarch_main_wrap*)params_data;
    menu_content_environment_get(argc, argv, args, params_data);
-   wrap_args->netplay_port = "55123";
-   wrap_args->netplay_nick = "launch-nick";
+   wrap_args->append_args = launch_netplay_append;
 }
 
 static void lane_launch_netplay_args(void)

@@ -2189,33 +2189,8 @@ static char *content_load_init_wrap(
    }
 #endif
 
-#ifdef HAVE_NETWORKING
-   if (args->flags & RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST)
-   {
-      if (*argc < MAX_ARGS)
-         source[(*argc)++] = "-H";
-   }
-   else if (args->netplay_connect && *argc + 1 < MAX_ARGS)
-   {
-      source[(*argc)++] = "-C";
-      source[(*argc)++] = args->netplay_connect;
-      if (args->netplay_mitm_session && *argc + 1 < MAX_ARGS)
-      {
-         source[(*argc)++] = "--mitm-session";
-         source[(*argc)++] = args->netplay_mitm_session;
-      }
-   }
-   if (args->netplay_port && *argc + 1 < MAX_ARGS)
-   {
-      source[(*argc)++] = "--port";
-      source[(*argc)++] = args->netplay_port;
-   }
-#endif
-   if (args->netplay_nick && *argc + 1 < MAX_ARGS)
-   {
-      source[(*argc)++] = "--nick";
-      source[(*argc)++] = args->netplay_nick;
-   }
+   if (args->append_args)
+      *argc = args->append_args(source, *argc, MAX_ARGS);
 
    if ((args->flags & RARCH_MAIN_WRAP_FLAG_VERBOSE) && *argc < MAX_ARGS)
       source[(*argc)++] = "-v";
@@ -4576,11 +4551,7 @@ void menu_content_environment_get(int *argc, char *argv[],
    }
 
    wrap_args->flags           |= RARCH_MAIN_WRAP_FLAG_TOUCHED;
-   wrap_args->flags           &= ~RARCH_MAIN_WRAP_FLAG_NETPLAY_HOST;
-   wrap_args->netplay_connect  = NULL;
-   wrap_args->netplay_mitm_session = NULL;
-   wrap_args->netplay_port     = NULL;
-   wrap_args->netplay_nick     = NULL;
+   wrap_args->append_args      = NULL;
    wrap_args->config_path      = NULL;
    wrap_args->sram_path        = NULL;
    wrap_args->state_path       = NULL;

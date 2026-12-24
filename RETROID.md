@@ -16,9 +16,14 @@ device ids, addresses, home paths or personal details in code, docs or commit me
   and nothing of it in a launch Android redoes (recent apps, a restored activity). Tests in
   samples/network/netplay_own_password: `make check` (the C part), `make java-check` (RetroNetplayPassword.java against
   stand-ins for Android's classes; a JDK only).
-- Sessions: input_hotkeys_describe (input_driver.c), android_session_poll (platform_unix.c), RetroSessions.java. They
-  tell Retroid Tools what runs (retroid-client docs/SESSIONS.md); capabilities and achievement reports as in its
-  docs/CAPABILITIES.md. Without Retroid Tools or Cocoon Imago nothing happens.
+- Android C code: frontend/drivers/android_retroid.c, included by platform_unix.c, holds the netplay extras (options for
+  the parse through rarch_main_wrap's append_args), android_session_poll (called by runloop.c) and the achievement
+  reports (called by cheevos.c). platform_unix.c keeps the method ids and one call. Test: `make check` in
+  samples/frontend/android_retroid, against stand-ins for Java; `./android_retroid_test log` prints the calls, to compare
+  two versions.
+- Sessions: input_hotkeys_describe (input_driver.c), android_session_poll, RetroSessions.java. They tell Retroid Tools
+  what runs (retroid-client docs/SESSIONS.md); capabilities and achievement reports as in its docs/CAPABILITIES.md.
+  Without Retroid Tools or Cocoon Imago nothing happens.
 - No longer in the fork, on tag `notice-style-last` (33fb38bdd8 draws notices as upstream does, so merges stay free of
   conflicts): notices in Retroid Tools' style (e385f8dbfa, bc9836de83): config `notification_style_path` (Android
   default /sdcard/Android/media/local.retroid.tools/notice_style.cfg; RetroArch has all-files access), reread at widget
