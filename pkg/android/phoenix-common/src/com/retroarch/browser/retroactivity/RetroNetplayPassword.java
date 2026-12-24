@@ -1,0 +1,55 @@
+/*  RetroArch - A frontend for libretro.
+ *
+ *  RetroArch is free software: you can redistribute it and/or modify it under the terms
+ *  of the GNU General Public License as published by the Free Software Foundation,
+ *  either version 3 of the License, or (at your option) any later version.
+ *
+ *  RetroArch is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ *  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+ *  PURPOSE.  See the GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License along with RetroArch.
+ *  If not, see <http://www.gnu.org/licenses/>.
+ */
+package com.retroarch.browser.retroactivity;
+
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.os.Parcelable;
+import android.util.Log;
+
+/* A launcher that asks the user for a netplay room's password itself
+ * (retroid-client's CAPABILITIES.md, netplay:4) sends a PendingIntent of
+ * its own with the join, NETPLAY_PASSWORD_ASK. Sending it says "ask now":
+ * the room wants a password this join has none for, or refused it. The
+ * PendingIntent says so itself, so nothing goes with it. */
+final class RetroNetplayPassword
+{
+  private static final String TAG = "RetroNetplay";
+  private static final String PASSWORD = "NETPLAY_PASSWORD";
+  private static final String ASK = "NETPLAY_PASSWORD_ASK";
+
+  private RetroNetplayPassword() {}
+
+  /* Whether this launch has one; with send, whether it was sent. The
+   * password was read by the first call, so it leaves the intent. */
+  @SuppressWarnings("deprecation")
+  static boolean ask(Intent intent, boolean send)
+  {
+    if (intent == null)
+      return false;
+    try {
+      Parcelable ask;
+      intent.removeExtra(PASSWORD);
+      ask = intent.getParcelableExtra(ASK);
+      if (!(ask instanceof PendingIntent))
+        return false;
+      if (send)
+        ((PendingIntent)ask).send();
+      return true;
+    } catch (PendingIntent.CanceledException | RuntimeException e) {
+      Log.w(TAG, "launcher not asked: " + e);
+      return false;
+    }
+  }
+}

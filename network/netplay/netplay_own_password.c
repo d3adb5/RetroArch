@@ -14,7 +14,9 @@
 
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 
+#include <compat/strl.h>
 #include <string/stdstring.h>
 #include <queues/task_queue.h>
 
@@ -29,33 +31,50 @@ enum netplay_own_password_state
    NETPLAY_OWN_PASSWORD_NONE = 0,
    /* Asked by the launch, for the join it starts */
    NETPLAY_OWN_PASSWORD_LAUNCH,
-   /* The join in progress may answer with it */
+   /* The join in progress is the launch's */
    NETPLAY_OWN_PASSWORD_JOIN,
-   /* The join in progress answered with it */
+   /* The join in progress answered */
    NETPLAY_OWN_PASSWORD_SENT,
-   /* It was refused: the join is being redone */
+   /* It was refused or dropped: the user is to be asked */
    NETPLAY_OWN_PASSWORD_REJOIN
 };
 
 struct netplay_own_password
 {
+   netplay_own_password_ask_t ask;
    unsigned port;
    enum netplay_own_password_state state;
+   char given[128];
    char server[256];
    char session[64];
+   bool own;
    bool launch_known;
 };
 
 static struct netplay_own_password netplay_own_password_st;
 
-void netplay_own_password_launch(bool asked)
+/* No later join gets what the launch said for its own */
+static void netplay_own_password_forget(struct netplay_own_password *st)
+{
+   memset(st->given, 0, sizeof(st->given));
+   st->own   = false;
+   st->ask   = NULL;
+   st->state = NETPLAY_OWN_PASSWORD_NONE;
+}
+
+void netplay_own_password_launch(bool own, const char *given,
+      netplay_own_password_ask_t ask)
 {
    struct netplay_own_password *st = &netplay_own_password_st;
 
+   netplay_own_password_forget(st);
    st->launch_known = true;
-   st->state        = asked
-      ? NETPLAY_OWN_PASSWORD_LAUNCH
-      : NETPLAY_OWN_PASSWORD_NONE;
+   st->own          = own;
+   st->ask          = ask;
+   if (given)
+      strlcpy(st->given, given, sizeof(st->given));
+   if (own || ask || *st->given)
+      st->state     = NETPLAY_OWN_PASSWORD_LAUNCH;
 }
 
 void netplay_own_password_join(const char *server, unsigned port,
@@ -67,15 +86,16 @@ void netplay_own_password_join(const char *server, unsigned port,
    {
       const char *env  = getenv("RETROARCH_NETPLAY_OWN_PASSWORD");
 
-      st->launch_known = true;
       if (env && *env && !string_is_equal(env, "0"))
-         st->state     = NETPLAY_OWN_PASSWORD_LAUNCH;
+         netplay_own_password_launch(true, NULL, NULL);
+      st->launch_known = true;
    }
 
    /* The launch's join is the first; none after it answers by itself */
-   st->state = (st->state == NETPLAY_OWN_PASSWORD_LAUNCH)
-      ? NETPLAY_OWN_PASSWORD_JOIN
-      : NETPLAY_OWN_PASSWORD_NONE;
+   if (st->state == NETPLAY_OWN_PASSWORD_LAUNCH)
+      st->state = NETPLAY_OWN_PASSWORD_JOIN;
+   else
+      netplay_own_password_forget(st);
    st->port  = port;
    strlcpy(st->server, server ? server : "", sizeof(st->server));
    strlcpy(st->session, mitm_session ? mitm_session : "",
@@ -89,7 +109,7 @@ void netplay_own_password_failed(void)
    /* It may have failed before the join was told of */
    st->launch_known = true;
    if (st->state != NETPLAY_OWN_PASSWORD_REJOIN)
-      st->state     = NETPLAY_OWN_PASSWORD_NONE;
+      netplay_own_password_forget(st);
 }
 
 const char *netplay_own_password_answer(const char *own)
@@ -100,23 +120,27 @@ const char *netplay_own_password_answer(const char *own)
 
    if (st->state != NETPLAY_OWN_PASSWORD_JOIN)
       return NULL;
-   if (!own || !*own)
+   if (*st->given)
    {
-      st->state = NETPLAY_OWN_PASSWORD_NONE;
-      return NULL;
+      RARCH_LOG("[Netplay] Answering with the password the launch gave.\n");
+      st->state = NETPLAY_OWN_PASSWORD_SENT;
+      return st->given;
    }
-
-   RARCH_LOG("[Netplay] Answering with the password set here, as the launch asked.\n");
-   st->state    = NETPLAY_OWN_PASSWORD_SENT;
-   return own;
+   if (st->own && own && *own)
+   {
+      RARCH_LOG("[Netplay] Answering with the password set here, as the launch asked.\n");
+      st->state = NETPLAY_OWN_PASSWORD_SENT;
+      return own;
+   }
+   /* Nothing to answer with: the launcher asks, or the dialog does */
+   if (!st->ask)
+      netplay_own_password_forget(st);
+   return NULL;
 }
 
 void netplay_own_password_accepted(void)
 {
-   struct netplay_own_password *st = &netplay_own_password_st;
-
-   if (st->state == NETPLAY_OWN_PASSWORD_SENT)
-      st->state = NETPLAY_OWN_PASSWORD_NONE;
+   netplay_own_password_forget(&netplay_own_password_st);
 }
 
 static void netplay_own_password_rejoin_handler(retro_task_t *task)
@@ -129,38 +153,67 @@ static void netplay_own_password_rejoin_cb(retro_task_t *task,
       void *task_data, void *user_data, const char *err)
 {
    char host[512];
+   netplay_own_password_ask_t ask;
    struct netplay_own_password *st = &netplay_own_password_st;
 
    if (st->state != NETPLAY_OWN_PASSWORD_REJOIN)
       return;
-   st->state = NETPLAY_OWN_PASSWORD_NONE;
+   ask = st->ask;
+   netplay_own_password_forget(st);
 
    /* The refused join is taken down by now: this is another session */
    if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
       return;
 
+   if (ask && ask())
+   {
+      RARCH_LOG("[Netplay] The launcher asks for the room's password.\n");
+      command_event(CMD_EVENT_QUIT, NULL);
+      return;
+   }
+
+   RARCH_LOG("[Netplay] Joining again to ask for the room's password.\n");
    snprintf(host, sizeof(host), "%s|%u|%s",
          st->server, st->port, st->session);
    netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
    command_event(CMD_EVENT_NETPLAY_INIT_DIRECT, host);
 }
 
-void netplay_own_password_refused(void)
+/* Has the user asked once this join is taken down */
+static bool netplay_own_password_push(struct netplay_own_password *st)
 {
-   retro_task_t *task;
-   struct netplay_own_password *st = &netplay_own_password_st;
+   retro_task_t *task = task_init();
 
-   if (st->state != NETPLAY_OWN_PASSWORD_SENT)
-      return;
-   st->state      = NETPLAY_OWN_PASSWORD_NONE;
+   if (!task)
+   {
+      netplay_own_password_forget(st);
+      return false;
+   }
 
-   if (!(task = task_init()))
-      return;
-
-   RARCH_LOG("[Netplay] The password set here was refused:"
-         " joining again to ask for the room's.\n");
+   memset(st->given, 0, sizeof(st->given));
    task->handler  = netplay_own_password_rejoin_handler;
    task->callback = netplay_own_password_rejoin_cb;
    st->state      = NETPLAY_OWN_PASSWORD_REJOIN;
    task_queue_push(task);
+   return true;
+}
+
+bool netplay_own_password_leave(void)
+{
+   struct netplay_own_password *st = &netplay_own_password_st;
+
+   return st->state == NETPLAY_OWN_PASSWORD_JOIN
+      && st->ask
+      && netplay_own_password_push(st);
+}
+
+void netplay_own_password_refused(void)
+{
+   struct netplay_own_password *st = &netplay_own_password_st;
+
+   if (st->state != NETPLAY_OWN_PASSWORD_SENT)
+      return;
+
+   RARCH_LOG("[Netplay] The launch's answer was refused.\n");
+   netplay_own_password_push(st);
 }

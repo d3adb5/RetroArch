@@ -1385,6 +1385,8 @@ bool netplay_handshake_init(netplay_t *netplay,
       {
 #ifdef HAVE_MENU
          menu_input_ctx_line_t line = {0};
+         if (netplay_own_password_leave())
+            return false;
          retroarch_menu_running();
          line.label         = msg_hash_to_str(MSG_NETPLAY_ENTER_PASSWORD);
          line.label_setting = "no_setting";

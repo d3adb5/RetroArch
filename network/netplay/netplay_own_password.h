@@ -15,6 +15,8 @@
 #ifndef __RARCH_NETPLAY_OWN_PASSWORD_H
 #define __RARCH_NETPLAY_OWN_PASSWORD_H
 
+#include <stddef.h>
+
 #include <boolean.h>
 #include <retro_common_api.h>
 
@@ -28,10 +30,25 @@ RETRO_BEGIN_DECLS
  *
  * Asked by the Android launch extra NETPLAY_OWN_PASSWORD, or elsewhere by
  * the environment variable RETROARCH_NETPLAY_OWN_PASSWORD for the first
- * join of the run. */
+ * join of the run.
+ *
+ * A launcher may instead give that one join the room's password (launch
+ * extra NETPLAY_PASSWORD). It is kept here alone, until it is accepted,
+ * refused or not asked for: never in the configuration nor in a log.
+ *
+ * A launcher that asks the user itself (NETPLAY_PASSWORD_ASK) is told
+ * where the dialog would open for the launch's join, and RetroArch
+ * quits; it opens after all when the launcher cannot be told. */
 
-/* The launch's word on it; a launch that does not ask takes it back. */
-void netplay_own_password_launch(bool asked);
+/* Tells the launcher to ask the user: false when it could not be told */
+typedef bool (*netplay_own_password_ask_t)(void);
+
+/* The launch's word: @own, answer with the password set here; @given
+ * (or NULL), answer with this one, which wins; @ask (or NULL), how to
+ * tell a launcher that asks the user itself. A launch with none of
+ * them takes an earlier one's back. */
+void netplay_own_password_launch(bool own, const char *given,
+      netplay_own_password_ask_t ask);
 
 /* A join starts. */
 void netplay_own_password_join(const char *server, unsigned port,
@@ -40,9 +57,14 @@ void netplay_own_password_join(const char *server, unsigned port,
 /* Netplay did not start: a launch's word does not pass to a later join. */
 void netplay_own_password_failed(void);
 
-/* The host asks for a password: @own when this join answers with it,
- * NULL when the user is to be asked. */
+/* The host asks for a password: what this join answers with, @own or
+ * the one given, valid until the next call here. NULL when the user is
+ * to be asked. */
 const char *netplay_own_password_answer(const char *own);
+
+/* The user is to be asked: true when the launcher does it, and this
+ * join is to be dropped. */
+bool netplay_own_password_leave(void);
 
 /* The host went on to its info, so whatever was sent passed. */
 void netplay_own_password_accepted(void);

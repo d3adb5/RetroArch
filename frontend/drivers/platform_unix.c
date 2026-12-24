@@ -2974,6 +2974,26 @@ static bool android_env_netplay_extra(JNIEnv *env, struct android_app *app,
    return value && android_env_jstring_copy(env, value, s, len, name);
 }
 
+#ifdef HAVE_NETWORKING
+/* Whether the launcher asks the user for a room's password itself
+ * (NETPLAY_PASSWORD_ASK); with @send, tells it to do so now */
+static bool android_netplay_password_ask(bool send)
+{
+   jboolean ret = JNI_FALSE;
+   JNIEnv *env  = jni_thread_getenv();
+   if (!env || !g_android || !g_android->netplayPasswordAsk)
+      return false;
+   CALL_BOOLEAN_METHOD_PARAM(env, ret, g_android->activity->clazz,
+         g_android->netplayPasswordAsk, (jboolean)send);
+   return ret == JNI_TRUE;
+}
+
+static bool android_netplay_password_ask_now(void)
+{
+   return android_netplay_password_ask(true);
+}
+#endif
+
 /* Netplay to start with the content: NETPLAY_HOST hosts, NETPLAY_CONNECT
  * joins an address (a relay's, with NETPLAY_MITM_SESSION) */
 static void android_env_netplay(JNIEnv *env, struct android_app *app,
@@ -2984,9 +3004,11 @@ static void android_env_netplay(JNIEnv *env, struct android_app *app,
    static char netplay_port[8];
    static char netplay_nick[NAME_MAX_LENGTH];
    char flag[8];
+   char password[128];
    bool host         = false;
    bool own_password = false;
 
+   *password = '\0';
    if (args)
    {
       host = android_env_netplay_extra(env, app, intent,
@@ -3015,16 +3037,26 @@ static void android_env_netplay(JNIEnv *env, struct android_app *app,
          && android_env_netplay_extra(env, app, intent,
             "NETPLAY_OWN_PASSWORD", flag, sizeof(flag))
          && !string_is_equal(flag, "false");
+      /* NETPLAY_PASSWORD: or with this one. Never logged. */
+      if (args->netplay_connect && !host)
+         android_env_netplay_extra(env, app, intent,
+            "NETPLAY_PASSWORD", password, sizeof(password));
    }
 #ifdef HAVE_NETWORKING
-   netplay_own_password_launch(own_password);
+   /* The question also takes the password off the activity's intent */
+   netplay_own_password_launch(own_password, password,
+            android_netplay_password_ask(false)
+         && args && args->netplay_connect && !host
+            ? android_netplay_password_ask_now : NULL);
 #endif
    if (args && (host || args->netplay_connect))
       __android_log_print(ANDROID_LOG_INFO,
          "RetroArch", "[ENV] Netplay: %s%s%s.\n",
          host ? "host" : "join ",
          host ? "" : args->netplay_connect,
-         own_password ? ", answering with the password set here" : "");
+         *password ? ", answering with the password given"
+         : own_password ? ", answering with the password set here" : "");
+   memset(password, 0, sizeof(password));
 }
 #endif
 
@@ -3932,6 +3964,8 @@ static void frontend_unix_init(void *data)
    GET_METHOD_ID(env, android_app->reportAchievement, class,
          "reportAchievement", "(IILjava/lang/String;Ljava/lang/String;"
          "Ljava/lang/String;IZJLjava/lang/String;)V");
+   GET_METHOD_ID(env, android_app->netplayPasswordAsk, class,
+         "netplayPasswordAsk", "(Z)Z");
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    GET_METHOD_ID(env, android_app->addSafeStartShortcut, class,
          "addSafeStartShortcut", "()V");

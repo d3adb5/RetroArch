@@ -1462,6 +1462,13 @@ public class RetroActivityCommon extends NativeActivity
         hardcore, timeMs, content);
   }
 
+  /* Called by the launch's parse, and by netplay in place of its password
+   * dialog (send). */
+  public boolean netplayPasswordAsk(boolean send)
+  {
+    return RetroNetplayPassword.ask(getIntent(), send);
+  }
+
   /** Use one volume list so a mount change cannot shift indices mid-read. */
   public String[] getVolumePaths()
   {

@@ -7,8 +7,10 @@ device ids, addresses, home paths or personal details in code, docs or commit me
 
 ## What the fork adds
 
-- Netplay: netplay reload fix, Android NETPLAY_HOST/CONNECT/PORT/NICK/MITM_SESSION intent extras, client answers a
-  host's password with its own netplay_password, UPnP leases renewed while hosting.
+- Netplay: netplay reload fix, Android NETPLAY_HOST/CONNECT/PORT/NICK/MITM_SESSION intent extras, UPnP leases
+  renewed while hosting. A room's password (netplay_own_password.c, retroid-client docs/CAPABILITIES.md): the dialog, as
+  upstream, unless the launch says NETPLAY_OWN_PASSWORD (netplay_password), NETPLAY_PASSWORD (this one) or
+  NETPLAY_PASSWORD_ASK (a PendingIntent: the launcher asks, RetroArch quits).
 - Sessions: input_hotkeys_describe (input_driver.c), android_session_poll (platform_unix.c), RetroSessions.java. They
   tell Retroid Tools what runs (retroid-client docs/SESSIONS.md); capabilities and achievement reports as in its
   docs/CAPABILITIES.md. Without Retroid Tools or Cocoon Imago nothing happens.

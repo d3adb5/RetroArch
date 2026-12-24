@@ -29,7 +29,7 @@ SETTLE_S = 3.0
 
 ASKS     = "[Netplay] The host asks for a password."
 ANSWERS  = "[Netplay] Answering with the password set here"
-REJOINS  = "joining again to ask for the room's"
+REJOINS  = "[Netplay] Joining again to ask for the room's"
 JOINED   = "[Netplay] Connected to:"
 WRONG    = "tried to connect with the wrong password"
 GOT      = "[Netplay] Got connection from"
