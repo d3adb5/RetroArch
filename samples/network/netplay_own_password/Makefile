@@ -7,6 +7,14 @@ INCDIRS  := -I$(CORE_DIR)/libretro-common/include -I$(CORE_DIR)
 
 CC     ?= gcc
 PYTHON ?= python3
+JAVAC  ?= javac
+JAVA   ?= java
+
+# The Android side of the launch extras, against stand-ins for Android's
+# classes (java/stubs): needs a JDK only.
+JAVA_SOURCE := $(CORE_DIR)/pkg/android/phoenix-common/src/com/retroarch/browser/retroactivity/RetroNetplayPassword.java
+JAVA_TEST   := $(wildcard java/stubs/android/*/*.java java/stubs/android/*/*/*.java) \
+	java/com/retroarch/browser/retroactivity/RetroNetplayPasswordTest.java
 
 # For e2e: a built retroarch, and the core of samples/network/netplay_e2e.
 RETROARCH ?= $(CORE_DIR)/retroarch
@@ -32,10 +40,15 @@ $(TARGET): netplay_own_password_test.c $(SOURCE) $(STRL)
 check: $(TARGET)
 	./$(TARGET)
 
+java-check: $(JAVA_SOURCE) $(JAVA_TEST)
+	$(JAVAC) -Xlint:all,-options -Werror -d build/java $(JAVA_SOURCE) $(JAVA_TEST)
+	$(JAVA) -cp build/java com.retroarch.browser.retroactivity.RetroNetplayPasswordTest
+
 e2e:
 	$(PYTHON) netplay_own_password_e2e.py $(RETROARCH) $(CORE)
 
 clean:
 	rm -f $(TARGET) $(TARGET).exe
+	rm -rf build
 
-.PHONY: all check e2e clean
+.PHONY: all check java-check e2e clean
