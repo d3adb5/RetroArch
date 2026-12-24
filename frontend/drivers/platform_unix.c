@@ -3019,10 +3019,12 @@ static void android_env_netplay(JNIEnv *env, struct android_app *app,
    static char netplay_nick[NAME_MAX_LENGTH];
    char flag[8];
    char password[128];
+   char password_room[512];
    bool host         = false;
    bool own_password = false;
 
-   *password = '\0';
+   *password      = '\0';
+   *password_room = '\0';
    if (args)
    {
       host = android_env_netplay_extra(env, app, intent,
@@ -3060,17 +3062,32 @@ static void android_env_netplay(JNIEnv *env, struct android_app *app,
                "[ENV] NETPLAY_OWN_PASSWORD ignored:"
                " not from a known launcher.\n");
       }
-      /* NETPLAY_PASSWORD: or with this one. Never logged. */
-      if (args->netplay_connect && !host)
+      /* NETPLAY_PASSWORD: or with this one, for the room it names.
+       * Never logged. */
+      if (args->netplay_connect && !host
+            && android_env_netplay_extra(env, app, intent,
+               "NETPLAY_PASSWORD", password, sizeof(password)))
          android_env_netplay_extra(env, app, intent,
-            "NETPLAY_PASSWORD", password, sizeof(password));
+            "NETPLAY_PASSWORD_ROOM", password_room, sizeof(password_room));
    }
 #ifdef HAVE_NETWORKING
-   /* The question also takes the password off the activity's intent */
-   netplay_own_password_launch(own_password, password,
-            android_netplay_password_ask(false)
-         && args && args->netplay_connect && !host
-            ? android_netplay_password_ask_now : NULL);
+   {
+      netplay_own_password_word_t word = {0};
+      /* The question also takes the password off the activity's intent */
+      bool ask = android_netplay_password_ask(false);
+      if (args && args->netplay_connect && !host)
+      {
+         word.server     = args->netplay_connect;
+         word.session    = args->netplay_mitm_session;
+         word.port       = args->netplay_port
+            ? (unsigned)strtoul(args->netplay_port, NULL, 0) : 0;
+         word.given      = password;
+         word.given_room = password_room;
+         word.ask        = ask ? android_netplay_password_ask_now : NULL;
+         word.own        = own_password;
+      }
+      netplay_own_password_launch(&word);
+   }
 #endif
    if (args && (host || args->netplay_connect))
       __android_log_print(ANDROID_LOG_INFO,

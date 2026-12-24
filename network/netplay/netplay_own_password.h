@@ -36,6 +36,8 @@ RETRO_BEGIN_DECLS
  * A launcher may instead give that one join the room's password (launch
  * extra NETPLAY_PASSWORD). It is kept here alone, until it is accepted,
  * refused or not asked for: never in the configuration nor in a log.
+ * It comes with its room's address, and only that room is answered: a
+ * launch whose game never loads leaves nothing to a room joined later.
  *
  * A launcher that asks the user itself (NETPLAY_PASSWORD_ASK) is told
  * where the dialog would open for the launch's join, and RetroArch
@@ -44,12 +46,26 @@ RETRO_BEGIN_DECLS
 /* Tells the launcher to ask the user: false when it could not be told */
 typedef bool (*netplay_own_password_ask_t)(void);
 
-/* The launch's word: @own, answer with the password set here; @given
- * (or NULL), answer with this one, which wins; @ask (or NULL), how to
- * tell a launcher that asks the user itself. A launch with none of
- * them takes an earlier one's back. */
-void netplay_own_password_launch(bool own, const char *given,
-      netplay_own_password_ask_t ask);
+typedef struct netplay_own_password_word
+{
+   /* The room the launch joins; its word is for no other. A NULL or
+    * empty server is any room, port 0 any port. */
+   const char *server;
+   const char *session;
+   /* Answer with this one, which wins, when @given_room is that room:
+    * "server|port|session" */
+   const char *given;
+   const char *given_room;
+   /* How to tell a launcher that asks the user itself */
+   netplay_own_password_ask_t ask;
+   unsigned port;
+   /* Answer with the password set here */
+   bool own;
+} netplay_own_password_word_t;
+
+/* The launch's word. One that asks for nothing (or NULL) takes an
+ * earlier launch's back. Nothing of it is borrowed. */
+void netplay_own_password_launch(const netplay_own_password_word_t *word);
 
 /* A join starts. */
 void netplay_own_password_join(const char *server, unsigned port,

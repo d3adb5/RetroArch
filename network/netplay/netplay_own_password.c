@@ -45,6 +45,7 @@ struct netplay_own_password
    unsigned port;
    enum netplay_own_password_state state;
    char given[128];
+   /* The room joined; until the join, the launch's */
    char server[256];
    char session[64];
    bool own;
@@ -62,18 +63,54 @@ static void netplay_own_password_forget(struct netplay_own_password *st)
    st->state = NETPLAY_OWN_PASSWORD_NONE;
 }
 
-void netplay_own_password_launch(bool own, const char *given,
-      netplay_own_password_ask_t ask)
+static void netplay_own_password_room(struct netplay_own_password *st,
+      const char *server, unsigned port, const char *session)
+{
+   st->port = port;
+   strlcpy(st->server, server ? server : "", sizeof(st->server));
+   strlcpy(st->session, session ? session : "", sizeof(st->session));
+}
+
+/* "server|port|session" */
+static void netplay_own_password_room_name(
+      const struct netplay_own_password *st, char *s, size_t len)
+{
+   snprintf(s, len, "%s|%u|%s", st->server, st->port, st->session);
+}
+
+/* Whether a join is of the room the launch named */
+static bool netplay_own_password_room_is(
+      const struct netplay_own_password *st,
+      const char *server, unsigned port, const char *session)
+{
+   return !*st->server
+      || (  string_is_equal(st->server, server ? server : "")
+         && (!st->port || st->port == port)
+         && string_is_equal(st->session, session ? session : ""));
+}
+
+void netplay_own_password_launch(const netplay_own_password_word_t *word)
 {
    struct netplay_own_password *st = &netplay_own_password_st;
 
    netplay_own_password_forget(st);
    st->launch_known = true;
-   st->own          = own;
-   st->ask          = ask;
-   if (given)
-      strlcpy(st->given, given, sizeof(st->given));
-   if (own || ask || *st->given)
+   if (!word)
+      return;
+
+   netplay_own_password_room(st, word->server, word->port, word->session);
+   st->own          = word->own;
+   st->ask          = word->ask;
+   if (word->given && *word->given)
+   {
+      char room[512];
+      netplay_own_password_room_name(st, room, sizeof(room));
+      if (word->given_room && string_is_equal(word->given_room, room))
+         strlcpy(st->given, word->given, sizeof(st->given));
+      else
+         RARCH_WARN("[Netplay] The password the launch gave is not for the room it joins: ignored.\n");
+   }
+   if (st->own || st->ask || *st->given)
       st->state     = NETPLAY_OWN_PASSWORD_LAUNCH;
 }
 
@@ -86,20 +123,24 @@ void netplay_own_password_join(const char *server, unsigned port,
    {
       const char *env  = getenv("RETROARCH_NETPLAY_OWN_PASSWORD");
 
-      if (env && *env && !string_is_equal(env, "0"))
-         netplay_own_password_launch(true, NULL, NULL);
       st->launch_known = true;
+      if (env && *env && !string_is_equal(env, "0"))
+      {
+         netplay_own_password_word_t word = {0};
+         word.own      = true;
+         netplay_own_password_launch(&word);
+      }
    }
 
-   /* The launch's join is the first; none after it answers by itself */
-   if (st->state == NETPLAY_OWN_PASSWORD_LAUNCH)
+   /* The launch's join is the first, and of its room: when its content
+    * did not load, the first may be another. None after it answers by
+    * itself. */
+   if (     st->state == NETPLAY_OWN_PASSWORD_LAUNCH
+         && netplay_own_password_room_is(st, server, port, mitm_session))
       st->state = NETPLAY_OWN_PASSWORD_JOIN;
    else
       netplay_own_password_forget(st);
-   st->port  = port;
-   strlcpy(st->server, server ? server : "", sizeof(st->server));
-   strlcpy(st->session, mitm_session ? mitm_session : "",
-         sizeof(st->session));
+   netplay_own_password_room(st, server, port, mitm_session);
 }
 
 void netplay_own_password_failed(void)
@@ -173,8 +214,7 @@ static void netplay_own_password_rejoin_cb(retro_task_t *task,
    }
 
    RARCH_LOG("[Netplay] Joining again to ask for the room's password.\n");
-   snprintf(host, sizeof(host), "%s|%u|%s",
-         st->server, st->port, st->session);
+   netplay_own_password_room_name(st, host, sizeof(host));
    netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_CLIENT, NULL);
    command_event(CMD_EVENT_NETPLAY_INIT_DIRECT, host);
 }
