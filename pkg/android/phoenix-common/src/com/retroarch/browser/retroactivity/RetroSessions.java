@@ -21,7 +21,9 @@ import android.content.IntentFilter;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.RemoteException;
 import android.util.Log;
 import java.util.concurrent.ExecutorService;
@@ -38,13 +40,20 @@ final class RetroSessions
   private static final String ACTION_RESYNC = "local.retroid.tools.action.SESSIONS_RESYNC";
   private static final String PERMISSION_HOST = "local.retroid.tools.permission.SESSIONS_HOST";
   private static final String ID = "content";
+  /* Past Retroid Tools' one-second rate window. */
+  private static final long RETRY_MS = 1500;
 
   private final Context app;
   /* One thread: calls arrive in order and none runs on RetroArch's. */
   private final ExecutorService sender = Executors.newSingleThreadExecutor();
   private final Binder token = new Binder();
+  private final Handler timer = new Handler(Looper.getMainLooper());
   /* Sender thread only. */
   private Bundle open;
+  /* Whether this change has had its one delayed resend, and the one
+   * waited for. */
+  private boolean retried;
+  private Runnable retry;
   private long seq;
   private IBinder tools;
   private boolean listening;
@@ -101,6 +110,7 @@ final class RetroSessions
       @Override
       public void run() {
         open = s;
+        forgetRetry();
         listen(true);
         send("set", s);
       }
@@ -115,6 +125,7 @@ final class RetroSessions
         if (open == null)
           return;
         open = null;
+        forgetRetry();
         listen(false);
         send("close", new Bundle());
       }
@@ -129,8 +140,39 @@ final class RetroSessions
 
   private void resend()
   {
-    if (open != null)
-      send("set", open);
+    if (open == null)
+      return;
+    forgetRetry();
+    send("set", open);
+  }
+
+  private void forgetRetry()
+  {
+    retried = false;
+    retry = null;
+  }
+
+  /* A refused set (the rate limit, say) is sent once more; a newer
+   * state or a close during the wait drops it. */
+  private void retryLater()
+  {
+    final Runnable r = new Runnable() {
+      @Override
+      public void run() {
+        if (retry != this)
+          return;
+        retry = null;
+        send("set", open);
+      }
+    };
+    retried = true;
+    retry = r;
+    timer.postDelayed(new Runnable() {
+      @Override
+      public void run() {
+        sender.execute(r);
+      }
+    }, RETRY_MS);
   }
 
   /* RESYNC only while a session is open, and never from the manifest:
@@ -174,8 +216,11 @@ final class RetroSessions
       Bundle reply = client.call(method, ID, call);
       if (reply != null)
         toolsVersion = reply.getInt("version", toolsVersion);
-      if (reply != null && !reply.getBoolean("ok"))
+      if (reply != null && !reply.getBoolean("ok")) {
         Log.w(TAG, method + " refused: " + reply.getString("error"));
+        if ("set".equals(method) && !retried)
+          retryLater();
+      }
       watch(reply == null ? null : reply.getBinder("token"));
     } catch (RemoteException | RuntimeException e) {
       Log.w(TAG, method + ": " + e);
