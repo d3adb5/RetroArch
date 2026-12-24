@@ -2980,8 +2980,11 @@ static bool android_netplay_launcher_known(JNIEnv *env, jobject intent)
    jboolean ret = JNI_FALSE;
    if (!g_android || !g_android->netplayLauncherKnown)
       return false;
-   CALL_BOOLEAN_METHOD_PARAM(env, ret, g_android->activity->clazz,
+   ret = (*env)->CallBooleanMethod(env, g_android->activity->clazz,
          g_android->netplayLauncherKnown, intent);
+   /* What a call that threw returns is not defined: not known */
+   if (android_env_exception(env, "netplayLauncherKnown"))
+      return false;
    return ret == JNI_TRUE;
 }
 

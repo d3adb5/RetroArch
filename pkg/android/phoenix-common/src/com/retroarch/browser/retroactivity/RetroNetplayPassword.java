@@ -41,15 +41,20 @@ final class RetroNetplayPassword
    * RetroArch's own key, as for the permissions between them, that the
    * manifest's <queries> lets it see. The PendingIntent may be cancelled
    * (a launcher that leaves the question to the dialog): its creator
-   * stays. In doubt, no. */
+   * stays. A launch redone from the recent apps is no launcher's: the
+   * room at that address may be another by then. In doubt, no. */
   @SuppressWarnings("deprecation")
   static boolean launcherKnown(Context context, Intent intent)
   {
     if (intent == null)
       return false;
     try {
-      Parcelable ask = intent.getParcelableExtra(ASK);
+      Parcelable ask;
       int creator;
+      if ((intent.getFlags()
+            & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0)
+        return false;
+      ask = intent.getParcelableExtra(ASK);
       if (!(ask instanceof PendingIntent))
         return false;
       creator = ((PendingIntent)ask).getCreatorUid();
@@ -57,7 +62,8 @@ final class RetroNetplayPassword
           && context.getPackageManager().checkSignatures(Process.myUid(),
               creator) == PackageManager.SIGNATURE_MATCH;
     } catch (RuntimeException e) {
-      Log.w(TAG, "launcher not known: " + e);
+      /* Its message could quote the extras: the kind alone */
+      Log.w(TAG, "launcher not known: " + e.getClass().getName());
       return false;
     }
   }
@@ -79,7 +85,7 @@ final class RetroNetplayPassword
         ((PendingIntent)ask).send();
       return true;
     } catch (PendingIntent.CanceledException | RuntimeException e) {
-      Log.w(TAG, "launcher not asked: " + e);
+      Log.w(TAG, "launcher not asked: " + e.getClass().getName());
       return false;
     }
   }

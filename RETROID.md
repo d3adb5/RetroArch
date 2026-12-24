@@ -11,7 +11,8 @@ device ids, addresses, home paths or personal details in code, docs or commit me
   renewed while hosting. A room's password (netplay_own_password.c, retroid-client docs/CAPABILITIES.md): the dialog, as
   upstream, unless the launch says NETPLAY_OWN_PASSWORD (netplay_password), NETPLAY_PASSWORD (this one) or
   NETPLAY_PASSWORD_ASK (a PendingIntent: the launcher asks, RetroArch quits). NETPLAY_OWN_PASSWORD counts only with a
-  NETPLAY_PASSWORD_ASK created by an app signed with RetroArch's own key and visible to it (the manifest's queries).
+  NETPLAY_PASSWORD_ASK created by an app signed with RetroArch's own key and visible to it (the manifest's queries),
+  and never in a launch redone from the recent apps.
 - Sessions: input_hotkeys_describe (input_driver.c), android_session_poll (platform_unix.c), RetroSessions.java. They
   tell Retroid Tools what runs (retroid-client docs/SESSIONS.md); capabilities and achievement reports as in its
   docs/CAPABILITIES.md. Without Retroid Tools or Cocoon Imago nothing happens.
