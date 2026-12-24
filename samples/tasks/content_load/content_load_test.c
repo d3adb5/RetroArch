@@ -7536,6 +7536,58 @@ static void lane_launch_netplay_args(void)
       fprintf(stderr, "[pass] launch-netplay-args lane\n");
 }
 
+#if defined(HAVE_NETWORKING) && defined(HAVE_DYNAMIC)
+/* Hosting with content running loads that content again: nothing the
+ * unload before it starts may refuse the load. */
+static void lane_netplay_reload_content(void)
+{
+   settings_t *settings = config_get_ptr();
+   bool announce        = settings->bools.netplay_public_announce;
+   bool nat             = settings->bools.netplay_nat_traversal;
+   unsigned had         = failures;
+   const char *content;
+   content_ctx_info_t info;
+   char game[600];
+   FILE *f;
+
+   configuration_set_bool(settings, settings->bools.netplay_public_announce, false);
+   configuration_set_bool(settings, settings->bools.netplay_nat_traversal, false);
+   snprintf(game, sizeof(game), "%s/netplay_reload.bin", harness_dir);
+   if ((f = fopen(game, "wb")))
+   {
+      fputs("harness content", f);
+      fclose(f);
+   }
+   memset(&info, 0, sizeof(info));
+   open_menu();
+   CHECK(task_push_load_content_with_new_core_from_menu(core_path, game,
+            &info, CORE_TYPE_PLAIN, NULL, NULL),
+         "the content to reload was not started");
+   pump(LOAD_FRAMES * 4);
+   content = path_get(RARCH_PATH_CONTENT);
+   CHECK(core_is_up() && content && string_is_equal(content, game),
+         "the content to reload is not running");
+
+   CHECK(task_push_netplay_content_reload(NULL), "the netplay reload was not pushed");
+   pump(LOAD_FRAMES * 8);
+   content = path_get(RARCH_PATH_CONTENT);
+   CHECK(core_is_up()
+         && runloop_state_get_ptr()->current_core_type != CORE_TYPE_DUMMY,
+         "no core runs after the netplay reload");
+   CHECK((content_get_flags() & CONTENT_ST_FLAG_IS_INITED)
+         && content && string_is_equal(content, game),
+         "the netplay reload lost the content: \"%s\"", content ? content : "");
+
+   command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
+   netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+   configuration_set_bool(settings, settings->bools.netplay_public_announce, announce);
+   configuration_set_bool(settings, settings->bools.netplay_nat_traversal, nat);
+   remove(game);
+   if (failures == had)
+      fprintf(stderr, "[pass] netplay-reload-content lane\n");
+}
+#endif
+
 /* A library that opens but is not a core - it lacks retro_init - is
  * found out only once the load has committed and the old session is
  * gone.  The load falls back to the dummy core: drivers come back, the
@@ -8578,6 +8630,9 @@ int main(int argc, char *argv[])
    lane_suspend_overrides_quiet();
    lane_bundle_version_kept();
    lane_launch_netplay_args();
+#if defined(HAVE_NETWORKING) && defined(HAVE_DYNAMIC)
+   lane_netplay_reload_content();
+#endif
    lane_hw_request();
    lane_queue_survives();
    lane_close_content();
