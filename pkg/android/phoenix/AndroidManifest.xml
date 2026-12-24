@@ -18,8 +18,7 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <!-- Retroid Tools' session record: the game and its hotkeys' buttons -->
     <uses-permission android:name="local.retroid.tools.permission.SESSIONS" />
-    <!-- Cocoon Imago's unlock reports (retroid-client CAPABILITIES.md); declared by both, signed alike -->
-    <permission android:name="net.d3adb5.cocoon.permission.ACHIEVEMENTS" android:protectionLevel="signature" />
+    <!-- Cocoon Imago's unlock reports (retroid-client CAPABILITIES.md); Cocoon Imago declares it -->
     <uses-permission android:name="net.d3adb5.cocoon.permission.ACHIEVEMENTS" />
     <queries>
         <package android:name="local.retroid.tools" />
