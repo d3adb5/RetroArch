@@ -1,0 +1,29 @@
+# The Retroid fork
+
+d3adb5/RetroArch, a public fork of libretro/RetroArch, branch `retroid` (default): RetroArch for Android handhelds,
+beside Cocoon Imago and Retroid Tools. Upstream's rules ([AGENTS.md](AGENTS.md)) apply to every change (pre-commit hook:
+`git config core.hooksPath tools/hooks`). Open work is tracked outside this repository. The repository is public: no
+device ids, addresses, home paths or personal details in code, docs or commit messages.
+
+## What the fork adds
+
+- Netplay: netplay reload fix, Android NETPLAY_HOST/CONNECT/PORT/NICK/MITM_SESSION intent extras, client answers a
+  host's password with its own netplay_password, UPnP leases renewed while hosting.
+- Sessions: input_hotkeys_describe (input_driver.c), android_session_poll (platform_unix.c), RetroSessions.java. They
+  tell Retroid Tools what runs (retroid-client docs/SESSIONS.md); capabilities and achievement reports as in its
+  docs/CAPABILITIES.md. Without Retroid Tools or Cocoon Imago nothing happens.
+- No longer in the fork, on tag `notice-style-last` (33fb38bdd8 draws notices as upstream does, so merges stay free of
+  conflicts): notices in Retroid Tools' style (e385f8dbfa, bc9836de83): config `notification_style_path` (Android
+  default /sdcard/Android/media/local.retroid.tools/notice_style.cfg; RetroArch has all-files access), reread at widget
+  init and on each new notice when mtime/size changed; off/missing = today's drawing unchanged; the style sets the look
+  only, sizes stay the widget scale's (text_sp ignored; its dp are measured from the message font).
+
+Keep upstream merges easy: own files, the smallest hook, no renames or reformatting.
+
+## Build and release
+
+- CI retroid-release.yml: release v<ver>-retroid.N (retroidtools key, package com.retroarch.aarch64, assets from the
+  official nightly; upstream workflows disabled on the fork). A merge that adds workflows brings active ones: disable
+  them too.
+- Device test method: a separate CONFIGFILE with network_cmd_enable, UDP commands from the host to port 55355; never
+  toybox `nc -u` on the device (it spins).
