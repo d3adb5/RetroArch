@@ -15,6 +15,8 @@ public final class RetroNetplayPasswordTest
 {
   static final String ASK      = "NETPLAY_PASSWORD_ASK";
   static final String PASSWORD = "NETPLAY_PASSWORD";
+  static final String ROOM     = "NETPLAY_PASSWORD_ROOM";
+  static final String OWN      = "NETPLAY_OWN_PASSWORD";
   static final String SECRET   = "room-secret";
   static final int SELF      = 10100;
   static final int FAMILY    = 10101; /* signed with the same key, visible */
@@ -110,6 +112,42 @@ public final class RetroNetplayPasswordTest
         "a launch redone from the recent apps: not known");
   }
 
+  /* What a launch says of passwords, and what it joins */
+  static Intent full()
+  {
+    return launch(new PendingIntent(FAMILY)).putExtra(OWN, "true")
+        .putExtra(ROOM, "10.0.0.2|55435|")
+        .putExtra("NETPLAY_CONNECT", "10.0.0.2");
+  }
+
+  static boolean silent(Intent intent)
+  {
+    return !intent.hasExtra(PASSWORD) && !intent.hasExtra(ROOM)
+        && !intent.hasExtra(OWN) && !intent.hasExtra(ASK)
+        && intent.hasExtra("NETPLAY_CONNECT");
+  }
+
+  static void starting()
+  {
+    Intent fresh    = full();
+    Intent history  = full()
+        .addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY);
+    Intent restored = full();
+
+    RetroNetplayPassword.starting(fresh, false);
+    check(fresh.hasExtra(PASSWORD) && fresh.hasExtra(ROOM)
+        && fresh.hasExtra(OWN) && known(fresh),
+        "a launch keeps what it says of passwords");
+    RetroNetplayPassword.starting(history, false);
+    check(silent(history),
+        "one redone from the recent apps loses it, and still joins");
+    RetroNetplayPassword.starting(restored, true);
+    check(silent(restored) && !known(restored),
+        "one redone with a saved state loses it too");
+    RetroNetplayPassword.starting(null, true);
+    check(true, "no intent: nothing to lose");
+  }
+
   static void ask()
   {
     PendingIntent live      = new PendingIntent(FAMILY);
@@ -139,6 +177,7 @@ public final class RetroNetplayPasswordTest
   {
     Process.uid = SELF;
     knownLauncher();
+    starting();
     ask();
     check(Log.lines.length() > 0 && Log.lines.indexOf(SECRET) < 0,
         "what is logged quotes no exception's message, so no password");

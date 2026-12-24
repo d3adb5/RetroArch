@@ -424,6 +424,7 @@ public class RetroActivityCommon extends NativeActivity
 
   @Override
   protected void onCreate(Bundle savedInstanceState) {
+    RetroNetplayPassword.starting(getIntent(), savedInstanceState != null);
     if (savedInstanceState != null)
       mStartupSettingsPending = savedInstanceState.getBoolean("startupSettingsPending");
     /* The symlink pass walks the app data and native library trees,

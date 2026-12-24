@@ -9,10 +9,11 @@ device ids, addresses, home paths or personal details in code, docs or commit me
 
 - Netplay: netplay reload fix, Android NETPLAY_HOST/CONNECT/PORT/NICK/MITM_SESSION intent extras, UPnP leases
   renewed while hosting. A room's password (netplay_own_password.c, retroid-client docs/CAPABILITIES.md): the dialog, as
-  upstream, unless the launch says NETPLAY_OWN_PASSWORD (netplay_password), NETPLAY_PASSWORD (this one) or
-  NETPLAY_PASSWORD_ASK (a PendingIntent: the launcher asks, RetroArch quits). NETPLAY_OWN_PASSWORD counts only with a
+  upstream, unless the launch says NETPLAY_OWN_PASSWORD (netplay_password), NETPLAY_PASSWORD (this one, for the room
+  NETPLAY_PASSWORD_ROOM names) or NETPLAY_PASSWORD_ASK (a PendingIntent: the launcher asks, RetroArch quits). All
+  three are for the room the launch joins, no other. NETPLAY_OWN_PASSWORD counts only with a
   NETPLAY_PASSWORD_ASK created by an app signed with RetroArch's own key and visible to it (the manifest's queries),
-  and never in a launch redone from the recent apps. Tests in samples/network/netplay_own_password: `make check`
+  and nothing of it in a launch Android redoes (recent apps, a restored activity). Tests in samples/network/netplay_own_password: `make check`
   (the C part), `make java-check` (RetroNetplayPassword.java against stand-ins for Android's classes; a JDK only).
 - Sessions: input_hotkeys_describe (input_driver.c), android_session_poll (platform_unix.c), RetroSessions.java. They
   tell Retroid Tools what runs (retroid-client docs/SESSIONS.md); capabilities and achievement reports as in its

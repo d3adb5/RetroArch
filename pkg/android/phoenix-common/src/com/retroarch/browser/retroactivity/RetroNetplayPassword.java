@@ -33,6 +33,8 @@ final class RetroNetplayPassword
 {
   private static final String TAG = "RetroNetplay";
   private static final String PASSWORD = "NETPLAY_PASSWORD";
+  private static final String ROOM = "NETPLAY_PASSWORD_ROOM";
+  private static final String OWN = "NETPLAY_OWN_PASSWORD";
   private static final String ASK = "NETPLAY_PASSWORD_ASK";
 
   private RetroNetplayPassword() {}
@@ -65,6 +67,28 @@ final class RetroNetplayPassword
       /* Its message could quote the extras: the kind alone */
       Log.w(TAG, "launcher not known: " + e.getClass().getName());
       return false;
+    }
+  }
+
+  /* The activity starts, before its native side reads the launch. One
+   * that Android redoes (from the recent apps, or with a state saved:
+   * the process died, the activity was rebuilt) joins again with the
+   * first launch's intent, perhaps where that address is another room:
+   * nothing it says of passwords counts, and the dialog asks. */
+  static void starting(Intent intent, boolean restored)
+  {
+    if (intent == null)
+      return;
+    try {
+      if (!restored && (intent.getFlags()
+            & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0)
+        return;
+      intent.removeExtra(PASSWORD);
+      intent.removeExtra(ROOM);
+      intent.removeExtra(OWN);
+      intent.removeExtra(ASK);
+    } catch (RuntimeException e) {
+      Log.w(TAG, "launch not checked: " + e.getClass().getName());
     }
   }
 
