@@ -39,7 +39,7 @@
         android:enableOnBackInvokedCallback="false"
         tools:ignore="UnusedAttribute">
         <meta-data android:name="local.retroid.tools.sessions" android:value="emulator" />
-        <meta-data android:name="local.retroid.capabilities" android:value="sessions:1 netplay:4 achievements:1" />
+        <meta-data android:name="local.retroid.capabilities" android:value="sessions:1 netplay:4 achievements:1 notice-style-reader:1" />
         <activity android:name="com.retroarch.browser.retroactivity.RetroActivityFuture" android:exported="true" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|density|colorMode|layoutDirection" android:theme="@android:style/Theme.NoTitleBar.Fullscreen" android:launchMode="singleInstance">
             <meta-data android:name="android.app.lib_name" android:value="retroarch-activity" />
             <meta-data android:name="android.app.func_name" android:value="ANativeActivity_onCreate" />
