@@ -54,6 +54,7 @@
 #include "../tasks/task_content.h"
 #include "../tasks/tasks_internal.h"
 #include "gfx_surface.h"
+#include "gfx_widgets_style.c"
 
 #define BASE_FONT_SIZE      32.0f
 #define MSG_QUEUE_FONT_SIZE 20.0f
@@ -711,6 +712,7 @@ void gfx_widgets_push_notification(const char *msg, size_t len,
    else if (category == MESSAGE_QUEUE_CATEGORY_SUCCESS)
       msg_widget->flags |= DISPWIDG_FLAG_CATEGORY_SUCCESS;
 
+   gfx_widgets_style_check();
    gfx_widgets_pending_publish(p_dispwidget, tail, msg_widget);
    p_dispwidget->msg_seq++;
 }
@@ -798,6 +800,7 @@ void gfx_widgets_msg_queue_push(retro_task_t *task, const char *msg,
        * its widget on and pushes once more must not reach it. */
       if (!key)
       {
+         gfx_widgets_style_check();
          if (!++p_dispwidget->task_key_last)
             p_dispwidget->task_key_last = 1;
          key                     = p_dispwidget->task_key_last;
@@ -865,6 +868,7 @@ static void gfx_widgets_msg_queue_move(dispgfx_widget_t *p_dispwidget)
       y +=    (p_dispwidget->msg_queue_height / 2.0f / (size_small ? 2.0f : 1.0f))
             + (p_dispwidget->msg_queue_spacing * (size_small ? 1.0f : 2.0f))
             + floor(p_dispwidget->divider_width_1px);
+      y += gfx_widgets_style_gap(p_dispwidget);
 
       if (msg->offset_y != y)
       {
@@ -1352,6 +1356,7 @@ static void gfx_widgets_layout(
    p_dispwidget->msg_queue_padding                = (unsigned)(((float)p_dispwidget->gfx_widget_fonts.msg_queue.line_height * (2.0f / 3.0f)) + 0.5f);
    p_dispwidget->msg_queue_spacing                = p_dispwidget->msg_queue_height / 4.0f;
    p_dispwidget->msg_queue_rect_start_x           = ceil(p_dispwidget->msg_queue_padding - (p_dispwidget->simple_widget_padding * 0.10f));
+   gfx_widgets_style_layout(p_dispwidget);
 
    gfx_widgets_update_icon_layout(p_dispwidget);
 
@@ -1423,6 +1428,7 @@ static INLINE bool gfx_widgets_update_layout(
 
 
    if ((scale_factor != p_dispwidget->last_scale_factor) ||
+       gfx_widgets_style_pending() ||
        (dims         != p_dispwidget->last_video_dims) ||
        !string_is_equal(p_dispwidget->last_font_path,
              font_path ? font_path : "") ||
@@ -1594,6 +1600,10 @@ static int gfx_widgets_draw_indicator(
    uintptr_t icon = GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[id]);
    unsigned width;
 
+   if ((width = gfx_widgets_style_indicator(p_dispwidget, p_disp, userdata,
+         video_dims, id, top_right_x_advance, y, msg_hash_to_str(msg))))
+      return width;
+
    gfx_display_set_alpha(p_dispwidget->backdrop_orig, DEFAULT_BACKDROP);
 
    if (icon)
@@ -1743,6 +1753,10 @@ static void gfx_widgets_draw_task_msg(
       label = msg_hash_to_str(MSG_ERROR);
       label_len = strlen(label);
    }
+
+   if (gfx_widgets_style_task_msg(p_dispwidget, p_disp, dispctx, msg,
+         userdata, video_dims, label, label_len))
+      return;
 
    if (msg_alternative)
       rect_width = video_width;
@@ -1942,6 +1956,9 @@ static void gfx_widgets_draw_regular_msg(
    unsigned rect_margin;
    unsigned text_color;
 
+   if (gfx_widgets_style_regular_msg(p_dispwidget, p_disp, msg, userdata,
+         video_dims))
+      return;
 
    /* Background */
    rect_width  = p_dispwidget->simple_widget_padding + msg->width + p_dispwidget->msg_queue_icon_size_x;
@@ -2299,6 +2316,8 @@ static void gfx_widgets_frame_state(void *data)
 #endif
 
    /* On-Screen Panels (FPS, framecount, memory, core status message, time) */
+   if (!gfx_widgets_style_panel(p_dispwidget, p_disp, userdata,
+         video_info->dims, onscreen_panels))
    if (onscreen_panels)
    {
       const char *txt;
@@ -2802,6 +2821,7 @@ bool gfx_widgets_init(
    p_dispwidget->divider_width_1px             = 1;
    p_dispwidget->gfx_widgets_generic_tag       = (uintptr_t)widgets_active_ptr;
 
+   gfx_widgets_style_check();
    if (!gfx_display_init_first_driver(p_disp, video_is_threaded))
       goto error;
    gfx_display_set_alpha(p_dispwidget->backdrop_orig, 0.75f);
@@ -2940,6 +2960,7 @@ static void gfx_widgets_context_destroy(dispgfx_widget_t *p_dispwidget)
          widget->context_destroy();
    }
 
+   gfx_widgets_style_context_destroy();
    /* TODO: Dismiss onscreen notifications that have been freed */
 
    /* Textures */

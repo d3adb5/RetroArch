@@ -24,11 +24,16 @@ device ids, addresses, home paths or personal details in code, docs or commit me
 - Sessions: input_hotkeys_describe (input_driver.c), android_session_poll, RetroSessions.java. They tell Retroid Tools
   what runs (retroid-client docs/SESSIONS.md); capabilities and achievement reports as in its docs/CAPABILITIES.md.
   Without Retroid Tools or Cocoon Imago nothing happens.
-- No longer in the fork, on tag `notice-style-last` (33fb38bdd8 draws notices as upstream does, so merges stay free of
-  conflicts): notices in Retroid Tools' style (e385f8dbfa, bc9836de83): config `notification_style_path` (Android
-  default /sdcard/Android/media/local.retroid.tools/notice_style.cfg; RetroArch has all-files access), reread at widget
-  init and on each new notice when mtime/size changed; off/missing = today's drawing unchanged; the style sets the look
-  only, sizes stay the widget scale's (text_sp ignored; its dp are measured from the message font).
+- Notices in Retroid Tools' style (retroid-client docs/NOTICE_STYLE.md): gfx/gfx_widgets_style.c, included by
+  gfx_widgets.c, reads the file, holds the sizes and draws every styled notice. Upstream's widgets carry only added
+  lines: `if (gfx_widgets_style_...()) return;` before their own drawing, false without a style. Keep it so: a change of
+  the look goes in that file, never in a widget. Config `notification_style_path` (Android default
+  /sdcard/Android/media/local.retroid.tools/notice_style.cfg; RetroArch has all-files access), read at widget init and
+  again as a message or a task's notice is queued, if its time or size changed; off or missing = upstream's drawing. The
+  style sets the look only: sizes stay the widget scale's (its dp are measured from the message font, taken as text_sp).
+  Test: `make check` in samples/gfx/gfx_widgets_style; `./gfx_widgets_style_test log` prints the unstyled draws, to
+  compare with upstream's after a merge (EXTRA_CFLAGS=-DNO_STYLE builds it over upstream's gfx/). Tag
+  `notice-style-last`: the first version, inside upstream's widgets.
 
 Keep upstream merges easy: own files, the smallest hook, no renames or reformatting.
 

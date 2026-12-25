@@ -801,6 +801,8 @@ static void gfx_widget_load_content_animation_iterate(void *user_data,
  * scratch space is modified during fades, preserving gradient edges. */
 static INLINE float *load_content_tint(float *base, float alpha, float *scratch)
 {
+   if (gfx_widgets_style_load_tint(base, alpha, scratch))
+      return scratch;
    if (alpha == 1.0f)
       return base;
 
@@ -848,6 +850,8 @@ static void gfx_widget_load_content_animation_frame(void *data, void *user_data)
       if (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
          return;
 #endif
+
+      gfx_widgets_style_load_text(&content_name_color, &system_name_color);
 
       /* Determine status-dependent opacity/position
        * values */

@@ -342,6 +342,11 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
          const unsigned widget_width = state->tracker_info[i].width;
          x                           = video_width - widget_width - spacing;
          y                          -= (widget_height + spacing);
+         if (gfx_widgets_style_tracker(data, userdata,
+               state->tracker_info[i].display, y, widget_width,
+               widget_height, spacing, CHEEVO_LBOARD_DISPLAY_PADDING,
+               state->char_width, state->fixed_char_width))
+            continue;
 
          /* Backdrop */
          gfx_display_draw_quad(
@@ -572,6 +577,11 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
             state->loading &= (1 << (loading_shift + 2)) - 1;
             ++state->loading;
          }
+         if (gfx_widgets_style_cheevos_status(data, userdata,
+               disconnected_text, y, disconnect_widget_width,
+               disconnect_widget_height, spacing,
+               CHEEVO_LBOARD_DISPLAY_PADDING))
+            return;
 
          /* Backdrop */
          gfx_display_draw_quad(

@@ -72,6 +72,7 @@
 #include "../../../retroarch.h"
 #include "../../../configuration.h"
 #include "../../../msg_hash.h"
+#include "../gfx_widgets_style/stubs_style.h"
 
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
 bool stub_win32_modal_active;

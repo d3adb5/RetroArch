@@ -446,6 +446,13 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
             break;
       }
 
+      if (gfx_widgets_style_message(data, user_data,
+            (const char*)(state->current + 1), state->current->len,
+            NULL, NULL, 0,
+            (state->bg_y_start - bg_y) / (state->bg_y_start - state->bg_y_end),
+            text_alpha, false))
+         return;
+
       /* Draw background */
       if (bg_alpha > 0.0f)
       {

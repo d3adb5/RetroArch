@@ -327,6 +327,10 @@ static void gfx_widget_screenshot_frame(void* data, void *user_data)
          - (font_regular->line_height * 2.0f)) / 2.0f;
 
    /* Screenshot */
+   if (!state->loaded || !gfx_widgets_style_screenshot(data, user_data,
+         GFX_SURFACE_HANDLE(state->texture), state->dims,
+         state->thumbnail_dims, state->shotname, state->state_slot,
+         state->y, &state->video_height))
    if (state->loaded)
    {
       char shotname[256];

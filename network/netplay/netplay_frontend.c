@@ -11779,6 +11779,8 @@ static void gfx_widget_netplay_ping_frame(void *data, void *userdata)
 
       ping_len    = (size_t)snprintf(ping_str,
             sizeof(ping_str), "PING: %d", ping);
+      if (gfx_widgets_style_ping(data, userdata, ping_str, ping_len))
+         return;
 
       ping_width  = font_driver_get_message_width(
          font->font, ping_str, ping_len, 1.0f);

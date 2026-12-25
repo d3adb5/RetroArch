@@ -181,6 +181,12 @@ static void gfx_widget_volume_frame(void* data, void *user_data)
       if (bar_percentage > 1.0f)
          bar_percentage                    = 1.0f;
 
+      if (gfx_widgets_style_volume(data, user_data, volume_icon, icon_size,
+            state->widget_width, state->widget_height, state->mute,
+            state->percent, state->percent_label, state->db_label,
+            state->alpha, state->text_alpha))
+         return;
+
       /* Backdrop */
       gfx_display_set_alpha(backdrop_orig, state->alpha);
 

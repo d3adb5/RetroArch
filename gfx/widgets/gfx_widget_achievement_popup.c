@@ -231,6 +231,14 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
             rcheevos_get_badge_texture(state->queue[state->queue_read_index].badge_name, false, false);
       }
 
+      if (gfx_widgets_style_achievement(data, userdata,
+            GFX_SURFACE_HANDLE(state->queue[state->queue_read_index].badge),
+            state->queue[state->queue_read_index].title,
+            state->queue[state->queue_read_index].subtitle,
+            screen_pos_x, screen_pos_y, state->width, state->height,
+            state->unfold))
+         return;
+
       /* Default Badge */
       if (!state->queue[state->queue_read_index].badge)
       {

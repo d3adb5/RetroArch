@@ -1459,6 +1459,14 @@
 #define DEFAULT_NOTIFICATION_SHOW_SCREENSHOT_FLASH 0
 #endif
 
+/* Notification style file (retroid-client docs/NOTICE_STYLE.md); empty
+ * or missing: the built-in look. Retroid Tools publishes one here. */
+#ifdef ANDROID
+#define DEFAULT_NOTIFICATION_STYLE_PATH "/sdcard/Android/media/local.retroid.tools/notice_style.cfg"
+#else
+#define DEFAULT_NOTIFICATION_STYLE_PATH ""
+#endif
+
 /* Display a notification when setting the refresh rate*/
 #if defined(_3DS) || (defined(DINGUX) && defined(DINGUX_BETA))
 /* 3DS and OpenDingux Beta devices set refresh rate

@@ -2328,6 +2328,7 @@ static struct config_path_setting *populate_settings_path_into(
 #endif
    SETTING_PATH("video_filter",                  settings->paths.path_softfilter_plugin, false, NULL, true);
    SETTING_PATH("video_font_path",               settings->paths.path_font, false, NULL, true);
+   SETTING_PATH("notification_style_path",       settings->paths.path_notification_style, false, NULL, true);
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    SETTING_PATH("video_vulkan_driver_path",      settings->paths.path_vulkan_driver, false, NULL, true);
 #endif
@@ -6764,6 +6765,9 @@ static void config_set_defaults_with_rows(settings_t *target,
    *settings->paths.path_cheat_user        = '\0';
    *settings->paths.path_menu_wallpaper    = '\0';
    *settings->paths.path_rgui_theme_preset = '\0';
+   strlcpy(settings->paths.path_notification_style,
+         DEFAULT_NOTIFICATION_STYLE_PATH,
+         sizeof(settings->paths.path_notification_style));
    *settings->paths.path_content_database  = '\0';
    *settings->paths.path_overlay           = '\0';
    *settings->paths.path_osk_overlay       = '\0';

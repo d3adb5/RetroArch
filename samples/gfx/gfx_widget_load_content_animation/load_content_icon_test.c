@@ -30,6 +30,12 @@
 static int fails = 0;
 #define CHECK(c, msg) do { if (!(c)) { printf("  FAIL: %s\n", msg); fails++; } } while (0)
 
+/* No notification style */
+bool gfx_widgets_style_load_tint(const float *base, float alpha,
+      float *scratch) { (void)base; (void)alpha; (void)scratch; return false; }
+void gfx_widgets_style_load_text(unsigned *name, unsigned *system)
+{ (void)name; (void)system; }
+
 /* --- the frontend this widget reads --- */
 static dispgfx_widget_t   test_dispwidget;
 static core_info_t        test_core;

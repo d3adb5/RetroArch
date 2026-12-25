@@ -280,6 +280,11 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
       unsigned bar_width                   = state->bar_max_width;
       float *bar_color                     = state->bar_disabled_color;
 
+      if (gfx_widgets_style_progress(data, user_data,
+            (const char*)(state->current + 1), state->current->len,
+            state->current->progress, state->alpha))
+         return;
+
       /* Draw backdrop */
       gfx_display_set_alpha(backdrop_color, state->alpha * DEFAULT_BACKDROP);
 

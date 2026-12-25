@@ -727,6 +727,14 @@ static void gfx_widget_generic_message_frame(void *data, void *user_data)
             break;
       }
 
+      if (gfx_widgets_style_message(data, user_data,
+            state->message, state->message_len,
+            state->fixed ? state->fixed->slot : NULL,
+            state->progress, state->progress_len,
+            (state->bg_y_start - bg_y) / (state->bg_y_start - state->bg_y_end),
+            widget_alpha, true))
+         return;
+
       /* Draw widget */
       if (widget_alpha > 0.0f)
       {

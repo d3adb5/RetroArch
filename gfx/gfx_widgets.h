@@ -35,6 +35,7 @@
 #include "gfx_animation.h"
 #include "gfx_display.h"
 #include "gfx_surface.h"
+#include "gfx_widgets_style.h"
 
 #define DEFAULT_BACKDROP               0.75f
 
